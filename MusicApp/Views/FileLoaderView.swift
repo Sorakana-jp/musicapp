@@ -18,7 +18,7 @@ struct FileLoaderView: View {
             if let source = store.currentSource {
                 HStack {
                     Image(systemName: "waveform.circle.fill")
-                        .foregroundStyle(.accent)
+                        .foregroundStyle(Color.accentColor)
                     Text(source.title)
                         .font(.subheadline.bold())
                     Spacer()
