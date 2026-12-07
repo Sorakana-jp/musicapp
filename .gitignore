@@ -1,0 +1,14 @@
+# 署名関連の秘密ファイル（絶対にコミットしない）
+*.p12
+*.cer
+*.key
+*.csr
+*.mobileprovision
+ios-signing-development.p12
+
+# Xcode関連（XcodeGenで生成されるため管理不要）
+*.xcodeproj/
+DerivedData/
+
+# macOS
+.DS_Store
