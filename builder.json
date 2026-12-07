@@ -1,15 +1,13 @@
 {
-  "project": "MusicApp",
+  "project": "musicapp",
   "platform": "ios",
   "github": {
-    "owner": "",
-    "repo": ""
+    "owner": "Sorakana-jp",
+    "repo": "musicapp"
   },
   "codemagic": {},
   "bitrise": {},
   "ios": {
-    "path": ".",
-    "scheme": "MusicApp",
     "bundleId": "com.sorakana.musicapp",
     "configuration": "Debug"
   },
