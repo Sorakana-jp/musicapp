@@ -1,0 +1,20 @@
+{
+  "project": "builder signing setup --certificate ./development.cer --key ./ios-signing.key --profile ./musicapp.mobileprovision",
+  "platform": "ios",
+  "github": {
+    "owner": "Sorakana-jp",
+    "repo": "musicapp"
+  },
+  "provider": "github",
+  "codemagic": {},
+  "bitrise": {},
+  "ios": {
+    "path": "./MusicApp"
+  },
+  "flutter": {
+    "watch": {}
+  },
+  "reactNative": {},
+  "kmp": {},
+  "mobai": {}
+}
