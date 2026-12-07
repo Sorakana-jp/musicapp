@@ -1,7 +1,7 @@
 import Foundation
 // NOTE: demucs-swift (https://github.com/SplitFireAI/demucs-swift) を使用する。
-// Swift Package Manager でパッケージを追加後、以下を有効化する。
-// import DemucsSwift
+// Swift Package Manager でパッケージを追加後、以下を有効化する（公開プロダクト名は "Demucs"）。
+// import Demucs
 
 /// M2: 楽器分離(3.1) / 伴奏分離(3.2) 共通の分離処理サービス
 ///

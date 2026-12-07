@@ -29,8 +29,9 @@ targets:
       path: MusicApp/Info.plist
     dependencies:
       - package: DemucsSwift
+        product: Demucs
       - package: YoutubeDL
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.sorakana.musicapp
+        PRODUCT_BUNDLE_IDENTIFIER: jp.pronama.musicapp
         TARGETED_DEVICE_FAMILY: "1" # iPhoneのみ
