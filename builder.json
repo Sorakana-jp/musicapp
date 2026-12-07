@@ -1,20 +1,28 @@
 {
-  "project": "builder signing setup --certificate ./development.cer --key ./ios-signing.key --profile ./musicapp.mobileprovision",
+  "project": "MusicApp",
   "platform": "ios",
   "github": {
-    "owner": "Sorakana-jp",
-    "repo": "musicapp"
+    "owner": "",
+    "repo": ""
   },
-  "provider": "github",
   "codemagic": {},
   "bitrise": {},
   "ios": {
-    "path": "./MusicApp"
+    "path": ".",
+    "scheme": "MusicApp",
+    "bundleId": "com.sorakana.musicapp",
+    "configuration": "Debug"
   },
   "flutter": {
     "watch": {}
   },
   "reactNative": {},
   "kmp": {},
-  "mobai": {}
+  "mobai": {},
+  "defaultProfile": "development",
+  "profiles": {
+    "development": {
+      "distribution": "development"
+    }
+  }
 }

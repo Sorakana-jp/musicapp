@@ -1,0 +1,36 @@
+name: MusicApp
+options:
+  bundleIdPrefix: com.sorakana.musicapp
+  deploymentTarget:
+    iOS: "17.0" # 計画書記載のiOS 27は将来SDKのため、現行最新安定版を仮の下限として設定。
+                # 実際のXcode/SDKバージョンに応じてios-builderビルド前に調整すること。
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: "" # ios-builderでの署名設定時に設定、または builder signing setup が自動補完
+
+packages:
+  DemucsSwift:
+    url: https://github.com/SplitFireAI/demucs-swift
+    branch: main
+  YoutubeDL:
+    url: https://github.com/kewlbear/YoutubeDL-iOS
+    branch: main
+
+targets:
+  MusicApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: MusicApp
+    info:
+      path: MusicApp/Info.plist
+    dependencies:
+      - package: DemucsSwift
+      - package: YoutubeDL
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sorakana.musicapp
+        TARGETED_DEVICE_FAMILY: "1" # iPhoneのみ
