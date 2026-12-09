@@ -2,7 +2,7 @@
 
 音源の分離・再生補助・分析を iPhone 内で行う iOS アプリ（個人用）。
 
-- 対応 OS: iOS 27 以上（iPhone 14 以上）
+- 対応 OS: iOS 26 以上（iOS 27 端末でも動作）（iPhone 14 以上）
 - Bundle ID: jp.pronama.musicapp
 - 技術: Swift / SwiftUI / AVFoundation / Accelerate（M4以降: Core ML / demucs-swift / YoutubeDL-iOS）
 - プロジェクト生成: XcodeGen（project.yml）
