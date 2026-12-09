@@ -3,33 +3,19 @@ import AVFoundation
 
 @main
 struct MusicAppApp: App {
-    @StateObject private var store = AppStore()
+    @StateObject private var model = AppModel()
 
     init() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+        FileStore.resetWorkingFiles()
     }
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
-                .environmentObject(store)
-        }
-    }
-}
-
-/// 分離・解析・再生の3タブ構成 (ユーザー指定の最新構成)
-struct RootTabView: View {
-    var body: some View {
-        TabView {
-            SeparationTabView()
-                .tabItem { Label("分離", systemImage: "waveform.path") }
-
-            AnalysisTabView()
-                .tabItem { Label("解析", systemImage: "waveform.badge.magnifyingglass") }
-
-            PlaybackTabView()
-                .tabItem { Label("再生", systemImage: "play.circle") }
+            RootView()
+                .environmentObject(model)
         }
     }
 }

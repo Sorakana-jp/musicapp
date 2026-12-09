@@ -8,8 +8,9 @@
   "codemagic": {},
   "bitrise": {},
   "ios": {
-    "bundleId": "com.sorakana.musicapp",
-    "configuration": "Debug"
+    "bundleId": "jp.pronama.musicapp",
+    "configuration": "Debug",
+    "scheme": "MusicApp"
   },
   "flutter": {
     "watch": {}
