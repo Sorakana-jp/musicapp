@@ -14,7 +14,10 @@ final class SeparationController: ObservableObject {
 
     static func configure() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        DemucsEngine.configureCacheDirectory(caches.appendingPathComponent("demucs"))
+        let directory = caches.appendingPathComponent("demucs", isDirectory: true)
+        // 保存先フォルダが無いと読み込みに失敗するため先に作成する
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        DemucsEngine.configureCacheDirectory(directory)
     }
 
     var isModelDownloaded: Bool { DemucsEngine.isDownloaded(Self.model) }
@@ -95,10 +98,34 @@ final class SeparationController: ObservableObject {
 
     private func loadedEngine() async throws -> DemucsEngine {
         if let engine { return engine }
+        #if targetEnvironment(simulator)
+        throw SeparationError.simulator
+        #else
         let newEngine = DemucsEngine()
-        _ = try await newEngine.load(Self.model)
+        do {
+            _ = try await newEngine.load(Self.model)
+        } catch {
+            // 途中で切れたダウンロードなど壊れたモデルが原因のことがあるため、
+            // 削除して1回だけ再ダウンロードしてから読み込み直す
+            _ = DemucsEngine.deleteDownload(Self.model)
+            phase = .downloading(0)
+            try await DemucsEngine.download(Self.model) { [weak self] progress in
+                Task { @MainActor in
+                    guard let self, case .downloading = self.phase else { return }
+                    self.phase = .downloading(progress.fraction)
+                }
+            }
+            try Task.checkCancellation()
+            phase = .loading
+            do {
+                _ = try await newEngine.load(Self.model)
+            } catch {
+                throw SeparationError.loadFailed(error.localizedDescription)
+            }
+        }
         engine = newEngine
         return newEngine
+        #endif
     }
 
     nonisolated private static func write(parts: [(kind: String, left: [Float], right: [Float])],
@@ -134,6 +161,20 @@ final class SeparationController: ObservableObject {
             try StemIO.writeStereo(left: instL, right: instR, to: instURL)
             return [StemTrack(name: "Vocal", icon: "music.mic", url: vocalURL),
                     StemTrack(name: "Instrumental", icon: "guitars", url: instURL)]
+        }
+    }
+}
+
+enum SeparationError: LocalizedError {
+    case simulator
+    case loadFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .simulator:
+            "分離はシミュレータでは動作しません（GPUが必要です）。実機で実行してください"
+        case .loadFailed(let reason):
+            "分離モデルを読み込めませんでした: \(reason)"
         }
     }
 }
