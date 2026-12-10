@@ -24,7 +24,7 @@ struct PlayerBar: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 36) {
+            HStack(spacing: 28) {
                 Button { player.seek(to: 0) } label: { Image(systemName: "backward.end.fill") }
                 Button { player.skip(-5) } label: { Image(systemName: "gobackward.5") }
                 Button { player.togglePlay() } label: {
@@ -32,6 +32,11 @@ struct PlayerBar: View {
                         .font(.system(size: 52))
                 }
                 Button { player.skip(5) } label: { Image(systemName: "goforward.5") }
+                Button { player.metronomeOn.toggle() } label: {
+                    Image(systemName: player.metronomeOn ? "metronome.fill" : "metronome")
+                        .foregroundStyle(player.metronomeOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                }
+                .accessibilityLabel(player.metronomeOn ? "メトロノームをオフ" : "メトロノームをオン")
             }
             .font(.title2)
         }

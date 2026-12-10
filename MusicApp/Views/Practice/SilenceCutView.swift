@@ -18,9 +18,7 @@ struct SilenceCutView: View {
                 if model.isAnalyzing {
                     HStack { ProgressView(); Text("BPMを推定中…").padding(.leading, 8) }
                 } else {
-                    Stepper(value: $bpm, in: 30...300, step: 0.5) {
-                        LabeledContent("カウントのBPM", value: String(format: "%.1f", bpm))
-                    }
+                    BPMControl(title: "カウントのBPM", value: $bpm)
                 }
                 Picker("無音の判定", selection: $thresholdDB) {
                     Text("厳しめ (-60dB)").tag(Float(-60))
@@ -50,12 +48,16 @@ struct SilenceCutView: View {
                     }
                 }
             }
+            MetronomeSettingsSection(player: player)
         }
         .navigationTitle("無音カット・カウント")
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
         .task {
             load(result?.url ?? source.url)
-            if let analysis = await model.ensureAnalysis() { bpm = analysis.bpm }
+            if let analysis = await model.ensureAnalysis() {
+                bpm = analysis.bpm
+                player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
+            }
         }
         .onDisappear { player.teardown() }
     }
@@ -76,6 +78,10 @@ struct SilenceCutView: View {
             }.value
             result = output
             load(output.url)
+            // カット・カウント挿入後の音源に合わせて拍の位置をずらす
+            if let analysis = model.analysis {
+                player.metronome.baseOffset = analysis.beatOffset - output.cutSeconds + output.countSeconds
+            }
         } catch {
             model.errorMessage = error.localizedDescription
         }

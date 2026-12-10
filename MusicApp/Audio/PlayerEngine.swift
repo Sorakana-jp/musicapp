@@ -1,6 +1,14 @@
 import AVFoundation
 import Combine
 
+/// メトロノーム設定（bpm は元音源のテンポ基準、baseOffset = 最初の拍の位置・秒）
+struct MetronomeConfig: Equatable {
+    var bpm: Double = 120
+    var beatsPerBar = 4
+    var nudgeMs: Double = 0
+    var baseOffset: Double = 0
+}
+
 /// 全機能共通の再生エンジン（キー・テンポ変更とメトロノームに対応）
 @MainActor
 final class PlayerEngine: ObservableObject {
@@ -13,6 +21,9 @@ final class PlayerEngine: ObservableObject {
     @Published var rate: Float = 1 { didSet { timePitch.rate = min(max(rate, 0.25), 4) } }
     @Published var metronomeOn = false { didSet { updateClickVolume() } }
     @Published var metronomeVolume: Float = 0.8 { didSet { updateClickVolume() } }
+    @Published var metronome = MetronomeConfig() {
+        didSet { if metronome != oldValue { applyMetronome() } }
+    }
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -33,6 +44,13 @@ final class PlayerEngine: ObservableObject {
         for node in [player, clickNode, submix, timePitch] as [AVAudioNode] {
             engine.attach(node)
         }
+        applyMetronome()
+    }
+
+    /// 解析結果からメトロノームの初期値を設定
+    func configureMetronome(bpm: Double, baseOffset: Double) {
+        metronome.bpm = bpm
+        metronome.baseOffset = baseOffset
     }
 
     func load(url: URL) throws {
@@ -70,7 +88,13 @@ final class PlayerEngine: ObservableObject {
         isLoaded = false
     }
 
-    func setClickSchedule(_ schedule: ClickSchedule?) {
+    private func applyMetronome() {
+        setClickSchedule(ClickSchedule(bpm: metronome.bpm,
+                                       offset: metronome.baseOffset + metronome.nudgeMs / 1000,
+                                       beatsPerBar: metronome.beatsPerBar))
+    }
+
+    private func setClickSchedule(_ schedule: ClickSchedule?) {
         guard schedule != clickSchedule else { return }
         clickSchedule = schedule
         if isPlaying { seek(to: Double(currentFrame()) / sampleRate) }

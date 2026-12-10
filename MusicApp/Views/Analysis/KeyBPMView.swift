@@ -31,9 +31,7 @@ struct KeyBPMView: View {
                     LabeledContent("変更後のキー", value: analysis.key.transposed(by: semitones).displayName)
                 }
                 Section("テンポ変更") {
-                    Stepper(value: $targetBPM, in: (analysis.bpm * 0.5)...(analysis.bpm * 2), step: 1) {
-                        LabeledContent("BPM", value: String(format: "%.1f", targetBPM))
-                    }
+                    BPMControl(title: "BPM", value: $targetBPM, range: tempoRange(analysis))
                     LabeledContent("速度", value: String(format: "%.0f%%", targetBPM / analysis.bpm * 100))
                 }
                 Section {
@@ -60,6 +58,7 @@ struct KeyBPMView: View {
                         }
                     }
                 }
+                MetronomeSettingsSection(player: player)
             }
         }
         .navigationTitle("キー・BPM")
@@ -83,7 +82,15 @@ struct KeyBPMView: View {
         if let analysis = await model.ensureAnalysis() {
             targetBPM = analysis.bpm
             player.rate = 1
+            player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
         }
+    }
+
+    /// テンポ変更の範囲（元の 0.5〜2 倍）
+    private func tempoRange(_ analysis: AnalysisResult) -> ClosedRange<Int> {
+        let low = max(20, Int(ceil(analysis.bpm * 0.5)))
+        let high = max(low + 1, Int(floor(analysis.bpm * 2)))
+        return low...high
     }
 
     private func export(analysis: AnalysisResult) async {
