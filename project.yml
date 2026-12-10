@@ -20,12 +20,20 @@ settings:
     INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+packages:
+  Demucs:
+    url: https://github.com/SplitFireAI/demucs-swift
+    from: "0.1.0"
+
 targets:
   MusicApp:
     type: application
     platform: iOS
     sources:
       - path: MusicApp
+    dependencies:
+      - package: Demucs
+        product: Demucs
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.pronama.musicapp

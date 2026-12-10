@@ -10,6 +10,7 @@ struct MusicAppApp: App {
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
         FileStore.resetWorkingFiles()
+        SeparationController.configure()
     }
 
     var body: some Scene {

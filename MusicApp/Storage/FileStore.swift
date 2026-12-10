@@ -16,6 +16,15 @@ enum FileStore {
     /// 書き出しファイル（ファイルアプリからも見える）
     static var exports: URL { directory("Exports") }
 
+    /// 分離したパート
+    static var stems: URL { directory("Stems") }
+
+    static func newStemDirectory() -> URL {
+        let url = stems.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
     static func newSourceURL() -> URL {
         sources.appendingPathComponent(UUID().uuidString).appendingPathExtension("caf")
     }
@@ -29,5 +38,6 @@ enum FileStore {
 
     static func resetWorkingFiles() {
         try? FileManager.default.removeItem(at: sources)
+        try? FileManager.default.removeItem(at: stems)
     }
 }

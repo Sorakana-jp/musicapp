@@ -10,6 +10,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var isAnalyzing = false
     @Published var errorMessage: String?
 
+    let separation = SeparationController()
+
     private var analysisTask: Task<AnalysisResult?, Never>?
 
     func importFile(_ url: URL) async {
@@ -39,6 +41,7 @@ final class AppModel: ObservableObject {
             analysisTask = nil
             analysis = nil
             isAnalyzing = false
+            separation.reset()
             source = AudioSource(name: name, url: url, duration: duration)
         } catch {
             errorMessage = error.localizedDescription

@@ -32,9 +32,7 @@ struct MetronomeSettingsSection: View {
             Picker("拍子", selection: $player.metronome.beatsPerBar) {
                 ForEach([2, 3, 4, 6], id: \.self) { Text("\($0)拍子").tag($0) }
             }
-            Stepper(value: $player.metronome.nudgeMs, in: -500...500, step: 10) {
-                LabeledContent("拍の位置", value: String(format: "%+.0f ms", player.metronome.nudgeMs))
-            }
+            BeatPositionControl(player: player)
             HStack {
                 Image(systemName: "speaker.fill")
                 Slider(value: $player.metronomeVolume, in: 0...1)
@@ -44,7 +42,50 @@ struct MetronomeSettingsSection: View {
         } header: {
             Text("メトロノーム")
         } footer: {
-            Text("再生バーのメトロノームボタンでもオン/オフできます")
+            Text("再生バーのメトロノームボタンでもオン/オフできます。拍がずれるときは、再生中に曲の拍に合わせて「タップで合わせる」を4回ほど押してください")
         }
+    }
+}
+
+/// 拍の位置（クリックのタイミング）の調整
+private struct BeatPositionControl: View {
+    @ObservedObject var player: PlayerEngine
+
+    private var quarterBeatMs: Double { player.metronome.beatInterval * 250 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("拍の位置")
+                Spacer()
+                Text(String(format: "%+.0f ms", player.metronome.nudgeMs))
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Button("リセット") { player.metronome.nudgeMs = 0 }
+                    .buttonStyle(.borderless)
+                    .disabled(player.metronome.nudgeMs == 0)
+            }
+            HStack(spacing: 8) {
+                Button("−¼拍") { player.shiftNudge(ms: -quarterBeatMs) }
+                Button("−10ms") { player.shiftNudge(ms: -10) }
+                Button("+10ms") { player.shiftNudge(ms: 10) }
+                Button("+¼拍") { player.shiftNudge(ms: quarterBeatMs) }
+            }
+            .buttonStyle(.bordered)
+            .font(.subheadline)
+            .frame(maxWidth: .infinity)
+
+            Button {
+                player.tapBeat()
+            } label: {
+                Label(player.isPlaying ? "タップで合わせる" : "再生するとタップで合わせられます",
+                      systemImage: "hand.tap")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!player.isPlaying)
+        }
+        .padding(.vertical, 4)
     }
 }

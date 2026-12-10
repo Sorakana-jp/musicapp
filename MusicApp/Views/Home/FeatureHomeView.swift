@@ -36,6 +36,8 @@ struct FeatureHomeView: View {
     private func destination(for feature: Feature) -> some View {
         if let source = model.source {
             switch feature {
+            case .stems: SeparationView(source: source, mode: .stems, separation: model.separation)
+            case .karaoke: SeparationView(source: source, mode: .karaoke, separation: model.separation)
             case .metronome: MetronomeView(source: source)
             case .silenceCut: SilenceCutView(source: source)
             case .keyBPM: KeyBPMView(source: source)
