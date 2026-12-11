@@ -1,6 +1,9 @@
 import Foundation
 import DemucsMLX
 import DemucsAudio
+import MLX
+import UIKit
+import os
 
 /// demucs-mlx-swift（htdemucs_6s）による分離。楽器分離・伴奏分離で同じモデルを共有する
 @MainActor
@@ -66,6 +69,13 @@ final class SeparationController: ObservableObject {
         let separator = try await loadedSeparator()
         try Task.checkCancellation()
 
+        // 推論中に画面ロックされると GPU 処理が止められるため、処理中はスリープさせない
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            Memory.clearCache()
+        }
+
         phase = .separating(0)
         // 区切り処理はライブラリ側（約7.8秒単位・iOS はバッチ1）で行われる
         let result = try await DemucsAudio.separate(source.url, using: separator)
@@ -85,8 +95,16 @@ final class SeparationController: ObservableObject {
     private func loadedSeparator() async throws -> Separator {
         if let separator { return separator }
         phase = .downloading(0)
+        // MLX は使い終わった GPU バッファを再利用のため溜め込む。iPhone のアプリ上限（6GB 機で約2GB）を
+        // 超えないよう上限を小さくする
+        Memory.cacheLimit = 64 * 1024 * 1024
+        // メモリ見積もりの基準を端末全体ではなく「このアプリがあと使える量」にする。
+        // 足りないときは強制終了ではなくエラーで止まる
+        var options = SeparationOptions()
+        let available = Int(os_proc_available_memory())
+        if available > 0 { options.memoryBudgetBytes = Int(Double(available) * 0.8) }
         do {
-            let loaded = try await Separator.load() { [weak self] progress in
+            let loaded = try await Separator.load(model: .htdemucs, options: options) { [weak self] progress in
                 let fraction = progress.fractionCompleted
                 Task { @MainActor in
                     guard let self, case .downloading = self.phase else { return }
