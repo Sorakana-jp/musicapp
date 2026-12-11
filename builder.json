@@ -9,7 +9,7 @@
   "bitrise": {},
   "ios": {
     "bundleId": "jp.pronama.musicapp",
-    "configuration": "Debug",
+    "configuration": "Release",
     "scheme": "MusicApp"
   },
   "flutter": {
