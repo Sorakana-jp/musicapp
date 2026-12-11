@@ -112,7 +112,9 @@ struct SeparationView: View {
         } header: {
             Text("パート")
         } footer: {
-            EmptyView()
+            if separation.loadedModelName == "htdemucs" {
+                Text("動作確認のため4パートモデルで分離しています（Guitar・PianoはOtherに含まれます）")
+            }
         }
     }
 

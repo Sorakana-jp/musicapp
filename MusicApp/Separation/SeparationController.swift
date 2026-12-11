@@ -56,10 +56,8 @@ final class SeparationController: ObservableObject {
         }
     }
 
-    /// 1回に分離する長さ（秒）と、つなぎ目のクロスフェード（秒）
-    /// 曲全体を一度に渡すと iPhone ではメモリ不足で落ちるため、区切って順に処理する
-    private static let chunkSeconds: Double = 30
-    private static let overlapSeconds: Double = 2
+    /// 切り分け用：まず既定モデル htdemucs（4パート・README で iPhone 動作確認済み）で試す
+    private static let modelName = "htdemucs"
 
     private func separate(mode: SeparationMode, source: AudioSource) async throws -> SeparationOutput {
         #if targetEnvironment(simulator)
@@ -69,33 +67,14 @@ final class SeparationController: ObservableObject {
         try Task.checkCancellation()
 
         phase = .separating(0)
-        let workDirectory = FileStore.newStemDirectory()
-        let chunks = try await Task.detached(priority: .userInitiated) {
-            try ChunkedStems.split(source: source.url, into: workDirectory,
-                                   chunkSeconds: Self.chunkSeconds, overlapSeconds: Self.overlapSeconds)
-        }.value
-        let writer = ChunkedStems.Writer(directory: workDirectory, overlapFrames: chunks.overlapFrames)
-
-        for (index, chunk) in chunks.urls.enumerated() {
-            try Task.checkCancellation()
-            let exportDirectory = workDirectory.appendingPathComponent("part\(index)", isDirectory: true)
-            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-            do {
-                let result = try await DemucsAudio.separate(chunk, using: separator)
-                try DemucsAudio.export(result, to: exportDirectory)
-            }
-            let files = Self.wavFiles(in: exportDirectory)
-            let isLast = index == chunks.urls.count - 1
-            try await Task.detached(priority: .userInitiated) {
-                try writer.append(stemFiles: files, isLast: isLast)
-            }.value
-            try? FileManager.default.removeItem(at: exportDirectory)
-            try? FileManager.default.removeItem(at: chunk)
-            phase = .separating(Double(index + 1) / Double(chunks.urls.count))
-        }
+        // 区切り処理はライブラリ側（約7.8秒単位・iOS はバッチ1）で行われる
+        let result = try await DemucsAudio.separate(source.url, using: separator)
+        try Task.checkCancellation()
 
         phase = .writing
-        let files = try writer.finish()
+        let directory = FileStore.newStemDirectory()
+        try DemucsAudio.export(result, to: directory)
+        let files = Self.wavFiles(in: directory)
         let tracks = try await Task.detached(priority: .userInitiated) {
             try Self.makeTracks(from: files, mode: mode)
         }.value
@@ -107,7 +86,7 @@ final class SeparationController: ObservableObject {
         if let separator { return separator }
         phase = .downloading(0)
         do {
-            let loaded = try await Separator.load(model: .htdemucs6s) { [weak self] progress in
+            let loaded = try await Separator.load() { [weak self] progress in
                 let fraction = progress.fractionCompleted
                 Task { @MainActor in
                     guard let self, case .downloading = self.phase else { return }
@@ -115,7 +94,7 @@ final class SeparationController: ObservableObject {
                 }
             }
             separator = loaded
-            loadedModelName = "htdemucs_6s"
+            loadedModelName = Self.modelName
             return loaded
         } catch is CancellationError {
             throw CancellationError()
