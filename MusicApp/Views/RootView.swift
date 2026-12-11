@@ -14,6 +14,7 @@ struct RootView: View {
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
         )) {
+            Button("コピー") { UIPasteboard.general.string = model.errorMessage }
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.errorMessage ?? "")

@@ -1,26 +1,22 @@
 import Foundation
-import Demucs
+import DemucsMLX
+import DemucsAudio
 
-/// Demucs（htdemucs_6s）による分離。楽器分離・伴奏分離で同じモデルを共有する
+/// demucs-mlx-swift（htdemucs_6s）による分離。楽器分離・伴奏分離で同じモデルを共有する
 @MainActor
 final class SeparationController: ObservableObject {
     @Published private(set) var phase: SeparationPhase = .idle
     @Published private(set) var outputs: [SeparationMode: SeparationOutput] = [:]
+    /// 6パート用以外で読み込んだ場合に表示用として保持
+    @Published private(set) var loadedModelName: String?
 
-    private static let model: DemucsModel = .sixStem
-    private var engine: DemucsEngine?
+    private var separator: Separator?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
 
-    static func configure() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let directory = caches.appendingPathComponent("demucs", isDirectory: true)
-        // 保存先フォルダが無いと読み込みに失敗するため先に作成する
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        DemucsEngine.configureCacheDirectory(directory)
-    }
+    static func configure() {}
 
-    var isModelDownloaded: Bool { DemucsEngine.isDownloaded(Self.model) }
+    var isModelDownloaded: Bool { separator != nil }
 
     func output(for mode: SeparationMode, source: AudioSource) -> SeparationOutput? {
         guard let output = outputs[mode], output.sourceID == source.id else { return nil }
@@ -49,9 +45,8 @@ final class SeparationController: ObservableObject {
                 let output = try await separate(mode: mode, source: source)
                 if !Task.isCancelled { outputs[mode] = output }
             } catch is CancellationError {
-            } catch DemucsError.cancelled {
             } catch {
-                if !Task.isCancelled { onError(error.localizedDescription) }
+                if !Task.isCancelled { onError("分離に失敗しました: \(String(describing: error))") }
             }
             if !Task.isCancelled {
                 phase = .idle
@@ -62,104 +57,76 @@ final class SeparationController: ObservableObject {
     }
 
     private func separate(mode: SeparationMode, source: AudioSource) async throws -> SeparationOutput {
-        if !DemucsEngine.isDownloaded(Self.model) {
-            phase = .downloading(0)
-            try await DemucsEngine.download(Self.model) { [weak self] progress in
-                Task { @MainActor in
-                    guard let self, case .downloading = self.phase else { return }
-                    self.phase = .downloading(progress.fraction)
-                }
-            }
-        }
-        try Task.checkCancellation()
-
-        phase = .loading
-        let engine = try await loadedEngine()
-        let url = source.url
-        let pcm = try await Task.detached(priority: .userInitiated) { try StemIO.readStereo(url) }.value
-        try Task.checkCancellation()
-
-        phase = .separating(0)
-        let stems = try await engine.separate(left: pcm.left, right: pcm.right, sampleRate: 44_100) { [weak self] progress in
-            Task { @MainActor in
-                guard let self, case .separating = self.phase else { return }
-                self.phase = .separating(progress.fraction)
-            }
-        }
-        try Task.checkCancellation()
-
-        phase = .writing
-        let parts = stems.map { (kind: $0.kind.rawValue, left: $0.left, right: $0.right) }
-        let tracks = try await Task.detached(priority: .userInitiated) {
-            try Self.write(parts: parts, mode: mode)
-        }.value
-        return SeparationOutput(sourceID: source.id, mode: mode, tracks: tracks)
-    }
-
-    private func loadedEngine() async throws -> DemucsEngine {
-        if let engine { return engine }
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
         #else
-        let newEngine = DemucsEngine()
-        do {
-            _ = try await newEngine.load(Self.model)
-        } catch {
-            // 途中で切れたダウンロードなど壊れたモデルが原因のことがあるため、
-            // 削除して1回だけ再ダウンロードしてから読み込み直す
-            _ = DemucsEngine.deleteDownload(Self.model)
-            phase = .downloading(0)
-            try await DemucsEngine.download(Self.model) { [weak self] progress in
-                Task { @MainActor in
-                    guard let self, case .downloading = self.phase else { return }
-                    self.phase = .downloading(progress.fraction)
-                }
-            }
-            try Task.checkCancellation()
-            phase = .loading
-            do {
-                _ = try await newEngine.load(Self.model)
-            } catch {
-                throw SeparationError.loadFailed(error.localizedDescription)
-            }
-        }
-        engine = newEngine
-        return newEngine
+        let separator = try await loadedSeparator()
+        try Task.checkCancellation()
+
+        phase = .separating(0)
+        let result = try await DemucsAudio.separate(source.url, using: separator)
+        try Task.checkCancellation()
+
+        phase = .writing
+        let rawDirectory = FileStore.newStemDirectory()
+        try DemucsAudio.export(result, to: rawDirectory)
+        let files = Self.wavFiles(in: rawDirectory)
+        let tracks = try await Task.detached(priority: .userInitiated) {
+            try Self.makeTracks(from: files, mode: mode)
+        }.value
+        return SeparationOutput(sourceID: source.id, mode: mode, tracks: tracks)
         #endif
     }
 
-    nonisolated private static func write(parts: [(kind: String, left: [Float], right: [Float])],
-                                          mode: SeparationMode) throws -> [StemTrack] {
-        let directory = FileStore.newStemDirectory()
-        let sorted = parts.sorted { StemIO.info(for: $0.kind).order < StemIO.info(for: $1.kind).order }
+    private func loadedSeparator() async throws -> Separator {
+        if let separator { return separator }
+        phase = .downloading(0)
+        do {
+            let loaded = try await Separator.load(model: .htdemucs6s) { [weak self] progress in
+                let fraction = progress.fractionCompleted
+                Task { @MainActor in
+                    guard let self, case .downloading = self.phase else { return }
+                    self.phase = .downloading(fraction)
+                }
+            }
+            separator = loaded
+            loadedModelName = "htdemucs_6s"
+            return loaded
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SeparationError.loadFailed(String(describing: error))
+        }
+    }
 
+    nonisolated private static func wavFiles(in directory: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "wav" }
+    }
+
+    /// 書き出された各パート（vocals.wav など）を画面用に並べ替え。伴奏分離は Vocal 以外を合成
+    nonisolated private static func makeTracks(from files: [URL], mode: SeparationMode) throws -> [StemTrack] {
+        guard !files.isEmpty else { throw RenderError.failed }
+        let sorted = files.sorted {
+            StemIO.info(for: $0.deletingPathExtension().lastPathComponent).order
+                < StemIO.info(for: $1.deletingPathExtension().lastPathComponent).order
+        }
         switch mode {
         case .stems:
-            return try sorted.map { part in
-                let info = StemIO.info(for: part.kind)
-                let url = directory.appendingPathComponent(info.name).appendingPathExtension("wav")
-                try StemIO.writeStereo(left: part.left, right: part.right, to: url)
+            return sorted.map { url in
+                let info = StemIO.info(for: url.deletingPathExtension().lastPathComponent)
                 return StemTrack(name: info.name, icon: info.icon, url: url)
             }
         case .karaoke:
-            let count = parts.map { $0.left.count }.max() ?? 0
-            var vocalL = [Float](repeating: 0, count: count), vocalR = vocalL
-            var instL = vocalL, instR = vocalL
-            for part in parts {
-                let isVocal = StemIO.info(for: part.kind).order == 0
-                for i in 0..<min(count, part.left.count, part.right.count) {
-                    if isVocal {
-                        vocalL[i] += part.left[i]; vocalR[i] += part.right[i]
-                    } else {
-                        instL[i] += part.left[i]; instR[i] += part.right[i]
-                    }
-                }
-            }
-            let vocalURL = directory.appendingPathComponent("Vocal").appendingPathExtension("wav")
-            let instURL = directory.appendingPathComponent("Instrumental").appendingPathExtension("wav")
-            try StemIO.writeStereo(left: vocalL, right: vocalR, to: vocalURL)
-            try StemIO.writeStereo(left: instL, right: instR, to: instURL)
-            return [StemTrack(name: "Vocal", icon: "music.mic", url: vocalURL),
+            let isVocal: (URL) -> Bool = { StemIO.info(for: $0.deletingPathExtension().lastPathComponent).order == 0 }
+            guard let vocal = sorted.first(where: isVocal) else { throw RenderError.failed }
+            let others = sorted.filter { !isVocal($0) }
+            let instURL = vocal.deletingLastPathComponent().appendingPathComponent("Instrumental.wav")
+            try MixExporter.export(tracks: others, gains: Array(repeating: 1, count: others.count),
+                                   format: .wav, to: instURL)
+            return [StemTrack(name: "Vocal", icon: "music.mic", url: vocal),
                     StemTrack(name: "Instrumental", icon: "guitars", url: instURL)]
         }
     }

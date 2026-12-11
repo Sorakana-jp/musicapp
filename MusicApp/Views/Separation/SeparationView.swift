@@ -68,7 +68,7 @@ struct SeparationView: View {
             Text(mode == .stems ? "Vocal / Drums / Bass / Guitar / Piano / Other" : "Vocal / Instrumental")
         } footer: {
             if !separation.isModelDownloaded {
-                Text("初回のみ分離モデル（約84MB）をダウンロードします")
+                Text("初回のみ分離モデル（約160MB）をダウンロードします")
             } else if separation.phase.isRunning && !separation.isRunning(mode) {
                 Text("別の分離を実行中です")
             } else {
@@ -80,7 +80,7 @@ struct SeparationView: View {
     // MARK: - ミキサー
 
     private func mixerSection(_ output: SeparationOutput) -> some View {
-        Section("パート") {
+        Section {
             ForEach(Array(output.tracks.enumerated()), id: \.element.id) { index, track in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -109,6 +109,10 @@ struct SeparationView: View {
                 muted = []
                 solo = nil
             }
+        } header: {
+            Text("パート")
+        } footer: {
+            EmptyView()
         }
     }
 

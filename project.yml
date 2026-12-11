@@ -21,8 +21,8 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
-  Demucs:
-    url: https://github.com/SplitFireAI/demucs-swift
+  DemucsMLX:
+    url: https://github.com/ssmall256/demucs-mlx-swift
     from: "0.1.0"
 
 targets:
@@ -32,8 +32,10 @@ targets:
     sources:
       - path: MusicApp
     dependencies:
-      - package: Demucs
-        product: Demucs
+      - package: DemucsMLX
+        product: DemucsMLX
+      - package: DemucsMLX
+        product: DemucsAudio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.pronama.musicapp
