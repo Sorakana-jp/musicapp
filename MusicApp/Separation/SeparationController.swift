@@ -22,6 +22,8 @@ final class SeparationController: ObservableObject {
     }
 
     private var separator: Separator?
+    /// Demucs に渡すメモリ上限（アプリ起動後、最初に読み込んだときの空き容量から決める）
+    private static var memoryBudget: Int?
     /// 分離済みの全パート（音源ごと）。パート構成の変更や伴奏分離は再分離せずにここから作る
     private var raw: (sourceID: UUID, files: [String: URL])?
     /// メイン・ハモリに分けたボーカル（音源ごと）
