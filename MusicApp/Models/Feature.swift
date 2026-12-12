@@ -39,9 +39,9 @@ enum Feature: String, Identifiable, Hashable {
         case .karaoke: "伴奏分離"
         case .midi: "Audio to MIDI"
         case .metronome: "メトロノーム"
-        case .silenceCut: "無音カット・カウント"
+        case .silenceCut: "カウント挿入"
         case .keyBPM: "キー・BPM"
-        case .vocalRange: "ボーカル音域"
+        case .vocalRange: "楽曲の音域"
         }
     }
 

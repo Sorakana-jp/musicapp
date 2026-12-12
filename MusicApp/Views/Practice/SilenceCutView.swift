@@ -19,6 +19,24 @@ struct SilenceCutView: View {
                     HStack { ProgressView(); Text("BPMを推定中…").padding(.leading, 8) }
                 } else {
                     BPMControl(title: "カウントのBPM", value: $bpm)
+                    // メトロノームと同じく、倍・半テンポの検出ずれをワンタップで補正
+                    HStack(spacing: 10) {
+                        Button("½×") { bpm /= 2 }
+                            .disabled(bpm / 2 < 30)
+                        Button("2×") { bpm *= 2 }
+                            .disabled(bpm * 2 > 300)
+                        Spacer()
+                        if let analysis = model.analysis {
+                            Button {
+                                bpm = analysis.bpm
+                            } label: {
+                                Label("推定 \(analysis.bpmText)", systemImage: "arrow.uturn.backward")
+                                    .lineLimit(1)
+                            }
+                            .disabled(bpm == analysis.bpm)
+                        }
+                    }
+                    .buttonStyle(.bordered)
                 }
                 Picker("無音の判定", selection: $thresholdDB) {
                     Text("厳しめ (-60dB)").tag(Float(-60))
@@ -31,7 +49,7 @@ struct SilenceCutView: View {
                     Task { await process() }
                 } label: {
                     HStack {
-                        Label("無音カット・カウントを実行", systemImage: "scissors")
+                        Label("カウントを挿入", systemImage: "scissors")
                         Spacer()
                         if isProcessing { ProgressView() }
                     }
@@ -49,7 +67,7 @@ struct SilenceCutView: View {
                 }
             }
         }
-        .navigationTitle("無音カット・カウント")
+        .navigationTitle("カウント挿入")
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
         .task {
             load(result?.url ?? source.url)

@@ -26,7 +26,7 @@ struct VocalRangeView: View {
                 runSection
             }
         }
-        .navigationTitle("ボーカル音域")
+        .navigationTitle("楽曲の音域")
         .safeAreaInset(edge: .bottom) {
             if result != nil && !isRunning { PlayerBar(player: player) }
         }
