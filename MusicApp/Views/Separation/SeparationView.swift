@@ -8,9 +8,10 @@ struct SeparationView: View {
     @ObservedObject var separation: SeparationController
     @StateObject private var player = PlayerEngine()
 
+    @State private var parts: Set<String> = Set(SeparationController.selectableParts)
     @State private var volumes: [Float] = []
     @State private var muted: Set<Int> = []
-    @State private var solo: Int?
+    @State private var soloed: Set<Int> = []
     @State private var mixFormat: MixFormat = .wav
     @State private var mixURL: URL?
     @State private var isExporting = false
@@ -19,7 +20,8 @@ struct SeparationView: View {
 
     var body: some View {
         Form {
-            if let output {
+            if mode == .stems { partsSection }
+            if let output, !separation.isRunning(mode) {
                 mixerSection(output)
                 exportSection(output)
             } else {
@@ -30,6 +32,7 @@ struct SeparationView: View {
         .navigationTitle(mode.title)
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
         .task {
+            if let output { parts = output.parts }
             loadPlayer()
             if let analysis = await model.ensureAnalysis() {
                 player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
@@ -39,7 +42,35 @@ struct SeparationView: View {
         .onChange(of: output?.tracks) { loadPlayer() }
         .onChange(of: volumes) { applyGains() }
         .onChange(of: muted) { applyGains() }
-        .onChange(of: solo) { applyGains() }
+        .onChange(of: soloed) { applyGains() }
+    }
+
+    // MARK: - パート選択
+
+    private var partsSection: some View {
+        Section {
+            ForEach(SeparationController.selectableParts, id: \.self) { key in
+                let info = StemIO.info(for: key)
+                Toggle(isOn: Binding(
+                    get: { parts.contains(key) },
+                    set: { if $0 { parts.insert(key) } else { parts.remove(key) } }
+                )) {
+                    Label(info.name, systemImage: info.icon)
+                }
+            }
+            if let output, output.parts != parts {
+                Button {
+                    start()
+                } label: {
+                    Label("この構成で作り直す", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(parts.isEmpty || separation.phase.isRunning)
+            }
+        } header: {
+            Text("分離するパート")
+        } footer: {
+            Text("選ばなかったパートはOtherにまとめます。分離済みの曲は作り直しても再分離しないのですぐ終わります")
+        }
     }
 
     // MARK: - 実行
@@ -58,21 +89,21 @@ struct SeparationView: View {
                 Button("キャンセル", role: .destructive) { separation.cancel() }
             } else {
                 Button {
-                    separation.run(mode: mode, source: source) { model.errorMessage = $0 }
+                    start()
                 } label: {
                     Label("\(mode.title)を実行", systemImage: mode == .stems ? "square.stack.3d.up" : "music.mic")
                 }
-                .disabled(separation.phase.isRunning)
+                .disabled(separation.phase.isRunning || (mode == .stems && parts.isEmpty))
             }
         } header: {
-            Text(mode == .stems ? "Vocal / Drums / Bass / Guitar / Piano / Other" : "Vocal / Instrumental")
+            Text(mode == .stems ? "実行" : "Vocal / Instrumental")
         } footer: {
-            if !separation.isModelDownloaded {
-                Text("初回のみ分離モデル（約160MB）をダウンロードします")
-            } else if separation.phase.isRunning && !separation.isRunning(mode) {
+            if separation.phase.isRunning && !separation.isRunning(mode) {
                 Text("別の分離を実行中です")
+            } else if !separation.isModelLoaded {
+                Text("処理はすべてiPhone内で行います。初回は分離モデルのダウンロードがあります")
             } else {
-                Text("処理はすべてiPhone内で行います。曲の長さによって数分かかります")
+                Text("処理はすべてiPhone内で行います")
             }
         }
     }
@@ -80,26 +111,23 @@ struct SeparationView: View {
     // MARK: - ミキサー
 
     private func mixerSection(_ output: SeparationOutput) -> some View {
-        Section {
+        Section("パート") {
             ForEach(Array(output.tracks.enumerated()), id: \.element.id) { index, track in
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Label(track.name, systemImage: track.icon)
                             .foregroundStyle(isAudible(index) ? .primary : .secondary)
                         Spacer()
-                        Button(solo == index ? "ソロ中" : "ソロ") {
-                            solo = solo == index ? nil : index
+                        ChipButton(title: "S", isOn: soloed.contains(index), color: .yellow) {
+                            toggle(&soloed, index)
                         }
-                        .tint(solo == index ? .orange : .accentColor)
-                        Button {
-                            if muted.contains(index) { muted.remove(index) } else { muted.insert(index) }
-                        } label: {
-                            Image(systemName: muted.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        ChipButton(title: "M", isOn: muted.contains(index), color: .red) {
+                            toggle(&muted, index)
                         }
-                        .tint(muted.contains(index) ? .red : .accentColor)
                         ShareLink(item: track.url) { Image(systemName: "square.and.arrow.up") }
+                            .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                     Slider(value: volumeBinding(index), in: 0...1)
                 }
                 .padding(.vertical, 2)
@@ -107,13 +135,7 @@ struct SeparationView: View {
             Button("ミキサーをリセット") {
                 volumes = Array(repeating: 1, count: output.tracks.count)
                 muted = []
-                solo = nil
-            }
-        } header: {
-            Text("パート")
-        } footer: {
-            if separation.loadedModelName == "htdemucs" {
-                Text("動作確認のため4パートモデルで分離しています（Guitar・PianoはOtherに含まれます）")
+                soloed = []
             }
         }
     }
@@ -136,18 +158,22 @@ struct SeparationView: View {
             if let mixURL {
                 ShareLink(item: mixURL) { Label("共有・保存", systemImage: "square.and.arrow.up") }
             }
-            Button("もう一度分離する") {
-                separation.run(mode: mode, source: source) { model.errorMessage = $0 }
-            }
-            .disabled(separation.phase.isRunning)
         } header: {
             Text("書き出し")
         } footer: {
-            Text("各パートは右の共有ボタンからWAVで保存できます。ミックスは音量・ミュート・ソロを反映します")
+            Text("各パートは右の共有ボタンからWAVで保存できます。ミックスは音量・S（ソロ）・M（ミュート）を反映します")
         }
     }
 
     // MARK: - Helpers
+
+    private func start() {
+        separation.run(mode: mode, parts: parts, source: source) { model.errorMessage = $0 }
+    }
+
+    private func toggle(_ set: inout Set<Int>, _ index: Int) {
+        if set.contains(index) { set.remove(index) } else { set.insert(index) }
+    }
 
     private func volumeBinding(_ index: Int) -> Binding<Float> {
         Binding(
@@ -156,9 +182,10 @@ struct SeparationView: View {
         )
     }
 
+    /// S が1つでもあれば S のパートだけ鳴らす。M は常に優先
     private func isAudible(_ index: Int) -> Bool {
-        if let solo { return solo == index }
-        return !muted.contains(index)
+        if muted.contains(index) { return false }
+        return soloed.isEmpty || soloed.contains(index)
     }
 
     private func gains() -> [Float] {
@@ -178,10 +205,10 @@ struct SeparationView: View {
             model.errorMessage = error.localizedDescription
         }
         if let output {
-            if volumes.count != output.tracks.count {
+            if volumes.count != output.tracks.count || output.parts != parts {
                 volumes = Array(repeating: 1, count: output.tracks.count)
                 muted = []
-                solo = nil
+                soloed = []
             }
             applyGains()
         }
@@ -203,5 +230,24 @@ struct SeparationView: View {
         } catch {
             model.errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// S / M ボタン
+private struct ChipButton: View {
+    let title: String
+    let isOn: Bool
+    let color: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.bold))
+                .frame(width: 30, height: 30)
+                .foregroundStyle(isOn ? Color.black : Color.secondary)
+                .background(isOn ? color : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
     }
 }

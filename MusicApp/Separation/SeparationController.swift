@@ -5,21 +5,25 @@ import MLX
 import UIKit
 import os
 
-/// demucs-mlx-swift（htdemucs_6s）による分離。楽器分離・伴奏分離で同じモデルを共有する
+/// demucs-mlx-swift（htdemucs_6s）による分離。楽器分離・伴奏分離で同じ分離結果を共有する
 @MainActor
 final class SeparationController: ObservableObject {
     @Published private(set) var phase: SeparationPhase = .idle
     @Published private(set) var outputs: [SeparationMode: SeparationOutput] = [:]
-    /// 6パート用以外で読み込んだ場合に表示用として保持
-    @Published private(set) var loadedModelName: String?
+
+    /// 選択できるパート（並び順どおり）。Other は常に「選ばなかった残り」
+    static let selectableParts = ["vocals", "piano", "guitar", "bass", "drums"]
+    private static let partOrder = selectableParts + ["other"]
 
     private var separator: Separator?
+    /// 分離済みの全パート（音源ごと）。パート構成の変更や伴奏分離は再分離せずにここから作る
+    private var raw: (sourceID: UUID, files: [String: URL])?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
 
     static func configure() {}
 
-    var isModelDownloaded: Bool { separator != nil }
+    var isModelLoaded: Bool { separator != nil }
 
     func output(for mode: SeparationMode, source: AudioSource) -> SeparationOutput? {
         guard let output = outputs[mode], output.sourceID == source.id else { return nil }
@@ -31,6 +35,7 @@ final class SeparationController: ObservableObject {
     func reset() {
         cancel()
         outputs = [:]
+        raw = nil
     }
 
     func cancel() {
@@ -40,13 +45,21 @@ final class SeparationController: ObservableObject {
         phase = .idle
     }
 
-    func run(mode: SeparationMode, source: AudioSource, onError: @escaping (String) -> Void) {
+    func run(mode: SeparationMode, parts: Set<String>, source: AudioSource,
+             onError: @escaping (String) -> Void) {
         guard !phase.isRunning else { return }
         runningMode = mode
         task = Task {
             do {
-                let output = try await separate(mode: mode, source: source)
-                if !Task.isCancelled { outputs[mode] = output }
+                let files = try await rawStems(for: source)
+                try Task.checkCancellation()
+                phase = .writing
+                let tracks = try await Task.detached(priority: .userInitiated) {
+                    try Self.makeTracks(raw: files, mode: mode, parts: parts)
+                }.value
+                if !Task.isCancelled {
+                    outputs[mode] = SeparationOutput(sourceID: source.id, mode: mode, parts: parts, tracks: tracks)
+                }
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { onError("分離に失敗しました: \(String(describing: error))") }
@@ -59,10 +72,10 @@ final class SeparationController: ObservableObject {
         }
     }
 
-    /// 切り分け用：まず既定モデル htdemucs（4パート・README で iPhone 動作確認済み）で試す
-    private static let modelName = "htdemucs"
+    // MARK: - 分離
 
-    private func separate(mode: SeparationMode, source: AudioSource) async throws -> SeparationOutput {
+    private func rawStems(for source: AudioSource) async throws -> [String: URL] {
+        if let raw, raw.sourceID == source.id { return raw.files }
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
         #else
@@ -77,34 +90,41 @@ final class SeparationController: ObservableObject {
         }
 
         phase = .separating(0)
-        // 区切り処理はライブラリ側（約7.8秒単位・iOS はバッチ1）で行われる
-        let result = try await DemucsAudio.separate(source.url, using: separator)
+        // 配列を直接渡すと区切り（約7.8秒）ごとの進捗が受け取れる
+        let audio = try DemucsAudio.load(source.url, sampleRate: 44_100)
+        let result = try await separator.separate(AudioTensor(audio)) { [weak self] progress in
+            let fraction = progress.fractionCompleted
+            Task { @MainActor in
+                guard let self, case .separating = self.phase else { return }
+                self.phase = .separating(fraction)
+            }
+        }
         try Task.checkCancellation()
 
         phase = .writing
         let directory = FileStore.newStemDirectory()
         try DemucsAudio.export(result, to: directory)
-        let files = Self.wavFiles(in: directory)
-        let tracks = try await Task.detached(priority: .userInitiated) {
-            try Self.makeTracks(from: files, mode: mode)
-        }.value
-        return SeparationOutput(sourceID: source.id, mode: mode, tracks: tracks)
+        var files: [String: URL] = [:]
+        for url in Self.wavFiles(in: directory) {
+            files[url.deletingPathExtension().lastPathComponent.lowercased()] = url
+        }
+        guard !files.isEmpty else { throw RenderError.failed }
+        raw = (source.id, files)
+        return files
         #endif
     }
 
     private func loadedSeparator() async throws -> Separator {
         if let separator { return separator }
         phase = .downloading(0)
-        // MLX は使い終わった GPU バッファを再利用のため溜め込む。iPhone のアプリ上限（6GB 機で約2GB）を
-        // 超えないよう上限を小さくする
+        // MLX が再利用のため溜め込む GPU バッファを小さくし、アプリ上限（6GB 機で約2GB）に収める
         Memory.cacheLimit = 64 * 1024 * 1024
-        // メモリ見積もりの基準を端末全体ではなく「このアプリがあと使える量」にする。
-        // 足りないときは強制終了ではなくエラーで止まる
+        // メモリ見積もりの基準を「このアプリがあと使える量」にする（足りなければ強制終了ではなくエラー）
         var options = SeparationOptions()
         let available = Int(os_proc_available_memory())
         if available > 0 { options.memoryBudgetBytes = Int(Double(available) * 0.8) }
         do {
-            let loaded = try await Separator.load(model: .htdemucs, options: options) { [weak self] progress in
+            let loaded = try await Separator.load(model: .htdemucs6s, options: options) { [weak self] progress in
                 let fraction = progress.fractionCompleted
                 Task { @MainActor in
                     guard let self, case .downloading = self.phase else { return }
@@ -112,7 +132,6 @@ final class SeparationController: ObservableObject {
                 }
             }
             separator = loaded
-            loadedModelName = Self.modelName
             return loaded
         } catch is CancellationError {
             throw CancellationError()
@@ -121,6 +140,8 @@ final class SeparationController: ObservableObject {
         }
     }
 
+    // MARK: - パート構成
+
     nonisolated private static func wavFiles(in directory: URL) -> [URL] {
         guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
             return []
@@ -128,29 +149,40 @@ final class SeparationController: ObservableObject {
         return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "wav" }
     }
 
-    /// 書き出された各パート（vocals.wav など）を画面用に並べ替え。伴奏分離は Vocal 以外を合成
-    nonisolated private static func makeTracks(from files: [URL], mode: SeparationMode) throws -> [StemTrack] {
-        guard !files.isEmpty else { throw RenderError.failed }
-        let sorted = files.sorted {
-            StemIO.info(for: $0.deletingPathExtension().lastPathComponent).order
-                < StemIO.info(for: $1.deletingPathExtension().lastPathComponent).order
-        }
-        switch mode {
-        case .stems:
-            return sorted.map { url in
-                let info = StemIO.info(for: url.deletingPathExtension().lastPathComponent)
-                return StemTrack(name: info.name, icon: info.icon, url: url)
+    /// 選んだパートはそのまま、残りは Other（伴奏分離では Instrumental）に合成
+    nonisolated private static func makeTracks(raw: [String: URL], mode: SeparationMode,
+                                               parts: Set<String>) throws -> [StemTrack] {
+        let keep: Set<String> = mode == .karaoke ? ["vocals"] : parts
+        let keys = partOrder.filter { raw[$0] != nil } + raw.keys.filter { !partOrder.contains($0) }.sorted()
+
+        var tracks: [StemTrack] = []
+        var rest: [URL] = []
+        for key in keys {
+            guard let url = raw[key] else { continue }
+            if key != "other" && keep.contains(key) {
+                let info = StemIO.info(for: key)
+                tracks.append(StemTrack(name: info.name, icon: info.icon, url: url))
+            } else {
+                rest.append(url)
             }
-        case .karaoke:
-            let isVocal: (URL) -> Bool = { StemIO.info(for: $0.deletingPathExtension().lastPathComponent).order == 0 }
-            guard let vocal = sorted.first(where: isVocal) else { throw RenderError.failed }
-            let others = sorted.filter { !isVocal($0) }
-            let instURL = vocal.deletingLastPathComponent().appendingPathComponent("Instrumental.wav")
-            try MixExporter.export(tracks: others, gains: Array(repeating: 1, count: others.count),
-                                   format: .wav, to: instURL)
-            return [StemTrack(name: "Vocal", icon: "music.mic", url: vocal),
-                    StemTrack(name: "Instrumental", icon: "guitars", url: instURL)]
         }
+        guard !tracks.isEmpty || !rest.isEmpty else { throw RenderError.failed }
+
+        if !rest.isEmpty {
+            let isKaraoke = mode == .karaoke
+            let name = isKaraoke ? "Instrumental" : "Other"
+            let url: URL
+            if rest.count == 1 && !isKaraoke {
+                url = rest[0]
+            } else {
+                url = FileStore.newStemDirectory().appendingPathComponent(name).appendingPathExtension("wav")
+                try MixExporter.export(tracks: rest, gains: Array(repeating: 1, count: rest.count),
+                                       format: .wav, to: url)
+            }
+            tracks.append(StemTrack(name: name, icon: isKaraoke ? "guitars" : StemIO.info(for: "other").icon,
+                                    url: url))
+        }
+        return tracks
     }
 }
 

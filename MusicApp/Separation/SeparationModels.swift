@@ -21,6 +21,8 @@ struct StemTrack: Identifiable, Hashable {
 struct SeparationOutput {
     let sourceID: UUID
     let mode: SeparationMode
+    /// 分離したパート（選ばなかったパートは Other にまとめる）
+    let parts: Set<String>
     let tracks: [StemTrack]
 }
 
