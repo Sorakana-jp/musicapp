@@ -14,6 +14,27 @@ enum SilenceCutError: LocalizedError {
 
 /// 冒頭の無音をカットし、曲の頭の直前にカウントを入れる
 enum SilenceCutter {
+    /// 曲の最初の音の位置（秒）。無音カットで残す位置（10ms 手前）と同じ。全体が無音なら nil
+    static func onsetSeconds(source: URL, thresholdDB: Float = -50) throws -> Double? {
+        let input = try AVAudioFile(forReading: source)
+        let format = input.processingFormat
+        let threshold = powf(10, thresholdDB / 20)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else { return nil }
+        while input.framePosition < input.length {
+            let position = input.framePosition
+            try input.read(into: buffer, frameCount: 4096)
+            let n = Int(buffer.frameLength)
+            guard n > 0, let data = buffer.floatChannelData else { break }
+            for i in 0..<n {
+                for c in 0..<Int(format.channelCount) where abs(data[c][i]) > threshold {
+                    let frame = max(0, position + AVAudioFramePosition(i) - AVAudioFramePosition(0.01 * format.sampleRate))
+                    return Double(frame) / format.sampleRate
+                }
+            }
+        }
+        return nil
+    }
+
     static func process(source: URL, name: String, thresholdDB: Float,
                         bpm: Double, countBeats: Int) throws -> SilenceCutResult {
         let input = try AVAudioFile(forReading: source)

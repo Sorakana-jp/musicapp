@@ -6,6 +6,9 @@ import PhotosUI
 final class AppModel: ObservableObject {
     @Published private(set) var source: AudioSource?
     @Published private(set) var isImporting = false
+    /// 読み込み中の状況（URL 読み込みで使用）
+    @Published private(set) var importMessage: String?
+    @Published private(set) var importProgress: Double?
     @Published private(set) var analysis: AnalysisResult?
     @Published private(set) var isAnalyzing = false
     @Published var errorMessage: String?
@@ -32,11 +35,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func importURL(_ url: URL) async {
+        await runImport(name: url.absoluteString) {
+            let result = try await YouTubeImporter.importAudio(from: url) { [weak self] stage in
+                guard let self else { return }
+                switch stage {
+                case .preparing: self.importMessage = "準備中…（初回のみ）"; self.importProgress = nil
+                case .fetchingInfo: self.importMessage = "情報を取得中…"; self.importProgress = nil
+                case .downloading(let f): self.importMessage = "ダウンロード中…"; self.importProgress = f
+                case .converting: self.importMessage = "変換中…"; self.importProgress = nil
+                }
+            }
+            return (result.file, result.title)
+        }
+    }
+
     private func runImport(name: String, _ operation: @escaping () async throws -> URL) async {
+        await runImport(name: name) { (try await operation(), nil as String?) }
+    }
+
+    private func runImport(name: String, _ operation: @escaping () async throws -> (URL, String?)) async {
         isImporting = true
-        defer { isImporting = false }
+        defer {
+            isImporting = false
+            importMessage = nil
+            importProgress = nil
+        }
         do {
-            let url = try await operation()
+            let (url, title) = try await operation()
+            let name = title ?? name
             let duration = try AudioLoader.duration(of: url)
             analysisTask?.cancel()
             analysisTask = nil

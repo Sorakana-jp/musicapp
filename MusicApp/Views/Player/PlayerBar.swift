@@ -47,19 +47,11 @@ struct PlayerBar: View {
                     .accessibilityHint("タップでオン/オフ、長押しで設定")
                     .accessibilityAddTraits(.isButton)
                     .popover(isPresented: $showMetronome) {
-                        NavigationStack {
-                            Form { MetronomeSettingsSection(player: player) }
-                                .navigationTitle("メトロノーム")
-                                .navigationBarTitleDisplayMode(.inline)
-                                .toolbar {
-                                    ToolbarItem(placement: .confirmationAction) {
-                                        Button("閉じる") { showMetronome = false }
-                                    }
-                                }
-                        }
-                        .environmentObject(model)
-                        .frame(minWidth: 320, idealWidth: 360, minHeight: 460, idealHeight: 560)
-                        .presentationCompactAdaptation(.popover)
+                        MetronomeControls(player: player)
+                            .environmentObject(model)
+                            .padding(16)
+                            .frame(width: 300)
+                            .presentationCompactAdaptation(.popover)
                     }
             }
             .font(.title2)

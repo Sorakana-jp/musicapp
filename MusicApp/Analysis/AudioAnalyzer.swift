@@ -5,7 +5,9 @@ enum AudioAnalyzer {
         let (samples, sampleRate) = try MonoReader.read(url: url, decimation: 4)
         let tempo = TempoEstimator.estimate(samples, sampleRate: sampleRate)
         let key = KeyEstimator.estimate(samples, sampleRate: sampleRate)
-        return AnalysisResult(bpm: tempo.bpm, beatOffset: tempo.offset,
+        // メトロノームの起点は無音カットと同じ「曲の最初の音」
+        let onset = (try? SilenceCutter.onsetSeconds(source: url)) ?? nil
+        return AnalysisResult(bpm: tempo.bpm, beatOffset: onset ?? tempo.offset,
                               key: key.key, keyConfidence: key.confidence)
     }
 }

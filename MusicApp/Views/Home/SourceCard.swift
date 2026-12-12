@@ -7,6 +7,8 @@ struct SourceCard: View {
     @EnvironmentObject private var model: AppModel
     @State private var showFileImporter = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var showURLInput = false
+    @State private var urlText = ""
 
     private static let fileTypes: [UTType] = [.audio, .movie, .audiovisualContent]
         + ["flac", "ogg", "opus"].compactMap { UTType(filenameExtension: $0) }
@@ -31,7 +33,13 @@ struct SourceCard: View {
             }
 
             if model.isImporting {
-                ProgressView("変換中…")
+                if let progress = model.importProgress {
+                    ProgressView(value: progress) {
+                        Text(model.importMessage ?? "読み込み中…").font(.subheadline)
+                    }
+                } else {
+                    ProgressView(model.importMessage ?? "変換中…")
+                }
             }
 
             HStack(spacing: 10) {
@@ -43,13 +51,31 @@ struct SourceCard: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("カメラロールから読み込む")
-                IconButton(systemName: "link", label: "URLから読み込む") {}
-                    .disabled(true) // M7
-                    .opacity(0.35)
+                IconButton(systemName: "link", label: "URLから読み込む") {
+                    urlText = ""
+                    showURLInput = true
+                }
             }
             .disabled(model.isImporting)
         }
         .padding(.vertical, 4)
+        .alert("URLから読み込む", isPresented: $showURLInput) {
+            TextField("https://www.youtube.com/…", text: $urlText)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("キャンセル", role: .cancel) {}
+            Button("読み込む") {
+                let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let url = URL(string: text) else {
+                    model.errorMessage = YouTubeImportError.invalidURL.localizedDescription
+                    return
+                }
+                Task { await model.importURL(url) }
+            }
+        } message: {
+            Text("YouTubeなどの動画URLを入力してください")
+        }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: Self.fileTypes) { result in
             switch result {
             case .success(let url): Task { await model.importFile(url) }

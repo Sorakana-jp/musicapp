@@ -1,11 +1,11 @@
 import AVFoundation
 import Combine
 
-/// メトロノーム設定（bpm は元音源のテンポ基準、baseOffset = 最初の拍の位置・秒）
+/// メトロノーム設定（bpm は元音源のテンポ基準、baseOffset = 曲の最初の音の位置・秒）
+/// 無音カット・カウントと同じく、曲の最初の音を1拍目としてクリックを並べる
 struct MetronomeConfig: Equatable {
     var bpm: Double = 120
     var beatsPerBar = 4
-    var nudgeMs: Double = 0
     var baseOffset: Double = 0
 
     var beatInterval: Double { 60 / max(bpm, 1) }
@@ -42,9 +42,6 @@ final class PlayerEngine: ObservableObject {
     private var clickSchedule: ClickSchedule?
     private var accentClick: AVAudioPCMBuffer?
     private var normalClick: AVAudioPCMBuffer?
-
-    private var tapPhases: [Double] = []
-    private var lastTap: Date?
 
     init() {
         for node in [clickNode, submix, timePitch] as [AVAudioNode] {
@@ -157,46 +154,6 @@ final class PlayerEngine: ObservableObject {
         seek(to: playbackPosition() + delta)
     }
 
-    // MARK: - 拍の位置合わせ
-
-    /// 拍の位置を ms 単位でずらす（1拍の範囲に折り返す）
-    func shiftNudge(ms: Double) {
-        metronome.nudgeMs = wrappedNudge(metronome.nudgeMs + ms)
-    }
-
-    /// 再生中に曲の拍に合わせてタップ → 直近数回の平均位置にメトロノームを合わせる
-    func tapBeat() {
-        guard isPlaying else { return }
-        let session = AVAudioSession.sharedInstance()
-        // 耳に届くまでの遅れを差し引く（曲の時間軸に換算）
-        let latency = (session.outputLatency + session.ioBufferDuration) * Double(rate)
-        let time = playbackPosition() - latency
-        let interval = metronome.beatInterval
-
-        let now = Date()
-        if let lastTap, now.timeIntervalSince(lastTap) > 2.5 { tapPhases.removeAll() }
-        lastTap = now
-
-        var phase = time.truncatingRemainder(dividingBy: interval) / interval
-        if phase < 0 { phase += 1 }
-        tapPhases.append(phase)
-        if tapPhases.count > 6 { tapPhases.removeFirst() }
-
-        // 位相の平均（拍の境目をまたいでも正しく平均できるよう円周平均）
-        let x = tapPhases.reduce(0) { $0 + cos($1 * 2 * .pi) }
-        let y = tapPhases.reduce(0) { $0 + sin($1 * 2 * .pi) }
-        var mean = atan2(y, x) / (2 * .pi)
-        if mean < 0 { mean += 1 }
-
-        let diff = mean * interval - metronome.baseOffset
-        metronome.nudgeMs = wrappedNudge((diff * 1000).rounded())
-    }
-
-    private func wrappedNudge(_ ms: Double) -> Double {
-        let interval = metronome.beatInterval * 1000
-        return (ms - (ms / interval).rounded() * interval).rounded()
-    }
-
     // MARK: - Private
 
     private func playbackPosition() -> TimeInterval {
@@ -209,7 +166,7 @@ final class PlayerEngine: ObservableObject {
 
     private func applyMetronome() {
         setClickSchedule(ClickSchedule(bpm: metronome.bpm,
-                                       offset: metronome.baseOffset + metronome.nudgeMs / 1000,
+                                       offset: metronome.baseOffset,
                                        beatsPerBar: metronome.beatsPerBar))
     }
 

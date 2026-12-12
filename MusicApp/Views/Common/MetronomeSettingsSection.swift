@@ -1,91 +1,69 @@
 import SwiftUI
 
-/// 各機能の設定画面に置くメトロノーム設定（オン/オフは再生バーのボタンと連動）
-struct MetronomeSettingsSection: View {
+/// メトロノームの操作（再生バーのポップアップと、メトロノーム画面で共通）
+struct MetronomeControls: View {
     @ObservedObject var player: PlayerEngine
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Section {
-            Toggle(isOn: $player.metronomeOn) {
+        VStack(spacing: 14) {
+            HStack {
                 Label("メトロノーム", systemImage: "metronome")
+                    .font(.headline)
+                Spacer()
+                Toggle("メトロノーム", isOn: $player.metronomeOn)
+                    .labelsHidden()
             }
+
             if model.isAnalyzing {
-                HStack { ProgressView(); Text("BPMを推定中…").padding(.leading, 8) }
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("BPMを推定中…").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                }
             }
             BPMControl(title: "BPM", value: $player.metronome.bpm)
 
             // 倍・半テンポの検出ずれをワンタップで補正
-            HStack(spacing: 10) {
-                Button("½倍") { player.metronome.bpm /= 2 }
+            HStack(spacing: 8) {
+                Button("½×") { player.metronome.bpm /= 2 }
                     .disabled(player.metronome.bpm / 2 < 30)
-                Button("2倍") { player.metronome.bpm *= 2 }
+                Button("2×") { player.metronome.bpm *= 2 }
                     .disabled(player.metronome.bpm * 2 > 300)
                 Spacer()
                 if let analysis = model.analysis {
-                    Button("推定値 \(analysis.bpmText)") { player.metronome.bpm = analysis.bpm }
-                        .disabled(player.metronome.bpm == analysis.bpm)
+                    Button {
+                        player.metronome.bpm = analysis.bpm
+                    } label: {
+                        Label(analysis.bpmText, systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(player.metronome.bpm == analysis.bpm)
                 }
             }
             .buttonStyle(.bordered)
+            .controlSize(.small)
 
-            Picker("拍子", selection: $player.metronome.beatsPerBar) {
-                ForEach([2, 3, 4, 6], id: \.self) { Text("\($0)拍子").tag($0) }
-            }
-            BeatPositionControl(player: player)
-            HStack {
+            HStack(spacing: 10) {
                 Image(systemName: "speaker.fill")
                 Slider(value: $player.metronomeVolume, in: 0...1)
                 Image(systemName: "speaker.wave.3.fill")
             }
+            .font(.caption)
             .foregroundStyle(.secondary)
-        } header: {
-            Text("メトロノーム")
-        } footer: {
-            Text("再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます。拍がずれるときは、再生中に曲の拍に合わせて「タップで合わせる」を4回ほど押してください")
         }
     }
 }
 
-/// 拍の位置（クリックのタイミング）の調整
-private struct BeatPositionControl: View {
+/// メトロノーム画面用
+struct MetronomeSettingsSection: View {
     @ObservedObject var player: PlayerEngine
 
-    private var quarterBeatMs: Double { player.metronome.beatInterval * 250 }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("拍の位置")
-                Spacer()
-                Text(String(format: "%+.0f ms", player.metronome.nudgeMs))
-                    .font(.body.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Button("リセット") { player.metronome.nudgeMs = 0 }
-                    .buttonStyle(.borderless)
-                    .disabled(player.metronome.nudgeMs == 0)
-            }
-            HStack(spacing: 8) {
-                Button("−¼拍") { player.shiftNudge(ms: -quarterBeatMs) }
-                Button("−10ms") { player.shiftNudge(ms: -10) }
-                Button("+10ms") { player.shiftNudge(ms: 10) }
-                Button("+¼拍") { player.shiftNudge(ms: quarterBeatMs) }
-            }
-            .buttonStyle(.bordered)
-            .font(.subheadline)
-            .frame(maxWidth: .infinity)
-
-            Button {
-                player.tapBeat()
-            } label: {
-                Label(player.isPlaying ? "タップで合わせる" : "再生するとタップで合わせられます",
-                      systemImage: "hand.tap")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!player.isPlaying)
+        Section {
+            MetronomeControls(player: player)
+                .padding(.vertical, 6)
+        } footer: {
+            Text("曲の最初の音を1拍目にしてクリックを鳴らします。再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます")
         }
-        .padding(.vertical, 4)
     }
 }
