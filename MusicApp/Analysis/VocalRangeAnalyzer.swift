@@ -1,101 +1,95 @@
 import Accelerate
 import Foundation
 
-/// 分離したボーカルから地声・裏声それぞれの最高音・最低音を推定する
+/// 分離したボーカルから地声・裏声の音域を推定する
 ///
-/// 1. YIN で基本周波数（音の高さ）を推定。自信のないフレームは使わない
-/// 2. 音の高さが安定して続く区間だけを残す（息・子音・誤検出を除外）
-/// 3. 区間ごとに倍音の出方（H1-H2・倍音の豊かさ）で地声/裏声を判定。どちらとも言えない区間は分類しない
-/// 4. ある程度の長さ歌われた音だけを使って最高音・最低音を出す（一瞬の外れ値を除外）
+/// 1. SwiftF0（AI）で 16ms ごとの音高と「声らしさ」を出す。自信のないフレームは使わない
+/// 2. オクターブ誤検出・一瞬の跳びを取り除き、音高が安定して続く区間だけを残す
+/// 3. 区間ごとに倍音の出方で地声/裏声らしさを点数化し、その人の換声点（切り替わる高さ）を推定して判定。
+///    どちらとも言えない区間は分類しない
+/// 4. 音域の端は「出てきた音の中で、ある程度歌われた音」から決め、離れすぎた外れ値は除く
 enum VocalRangeAnalyzer {
-    private static let decimation = 4          // 44.1kHz → 11.025kHz
-    private static let frameSize = 1024        // 約93ms
-    private static let hop = 128               // 約11.6ms
-    private static let minF0 = 65.0            // C2 付近
-    private static let maxF0 = 1400.0          // F6 付近
+    private static let minMIDI = 36.0      // C2
+    private static let maxMIDI = 90.0      // F#6
 
     static func analyze(vocals url: URL, sourceID: UUID) throws -> VocalRangeResult {
-        let (samples, sampleRate) = try MonoReader.read(url: url, decimation: decimation)
-        let frames = trackPitch(samples, sampleRate: sampleRate)
+        let audio = try PCMReader.mono(url: url, sampleRate: SwiftF0.sampleRate)
+        let f0 = try SwiftF0.detect(audio)
+        let frames = cleanedPitch(f0)
         let runs = stableRuns(frames)
-        let classified = classify(runs, frames: frames, samples: samples, sampleRate: sampleRate)
+        let scored = runs.map { run in (run, timbreScore(run, frames: frames, audio: audio)) }
+        let classified = classify(scored, frames: frames)
 
-        var chestNotes: [Int] = [], falsettoNotes: [Int] = []
+        var chest: [Int] = [], falsetto: [Int] = []
+        var chestRuns: [Int: Int] = [:], falsettoRuns: [Int: Int] = [:]
         var voiced = 0, unknown = 0
-        for run in classified {
-            let notes = run.indices.map { Int(frames[$0].midi!.rounded()) }
+        for (run, kind) in classified {
+            let notes = run.map { Int(frames[$0]!.rounded()) }
             voiced += notes.count
-            switch run.kind {
-            case .chest: chestNotes += notes
-            case .falsetto: falsettoNotes += notes
-            case .unknown: unknown += notes.count
+            switch kind {
+            case .chest:
+                chest += notes
+                for n in Set(notes) { chestRuns[n, default: 0] += 1 }
+            case .falsetto:
+                falsetto += notes
+                for n in Set(notes) { falsettoRuns[n, default: 0] += 1 }
+            case .unknown:
+                unknown += notes.count
             }
         }
-        let frameSeconds = Double(hop) / sampleRate
         return VocalRangeResult(
             sourceID: sourceID,
-            chest: range(of: chestNotes),
-            falsetto: range(of: falsettoNotes),
-            voicedSeconds: Double(voiced) * frameSeconds,
+            chest: range(of: chest, runs: chestRuns),
+            falsetto: range(of: falsetto, runs: falsettoRuns),
+            voicedSeconds: Double(voiced) * SwiftF0.frameSeconds,
             unknownRatio: voiced > 0 ? Double(unknown) / Double(voiced) : 0
         )
     }
 
-    // MARK: - 1. 音の高さ
+    // MARK: - 1. 音高の整理
 
-    struct Frame {
-        let center: Int
-        let midi: Double?
-    }
+    /// 有声フレームだけ MIDI 値にする（無声は nil）
+    private static func cleanedPitch(_ f0: SwiftF0.Result) -> [Double?] {
+        let n = f0.pitchHz.count
+        // ボーカル以外の小さな残り音を除く音量ゲート（大きい部分から -38dB）。
+        // 低い声は小さくなりがちなので、ゲートは控えめにする
+        let sortedLoud = f0.loudnessDB.sorted()
+        let loud = sortedLoud.isEmpty ? -20 : sortedLoud[min(sortedLoud.count - 1, Int(Double(sortedLoud.count) * 0.95))]
+        let gate = loud - 38
 
-    private static func trackPitch(_ samples: [Float], sampleRate: Double) -> [Frame] {
-        guard samples.count > frameSize else { return [] }
-        let yin = YIN(size: frameSize, sampleRate: sampleRate, minF0: minF0, maxF0: maxF0)
-
-        // 音量ゲート：曲中の大きい部分から -35dB 以下は無声とみなす
-        var rms: [Float] = []
-        var start = 0
-        while start + frameSize <= samples.count {
-            var value: Float = 0
-            samples.withUnsafeBufferPointer { vDSP_rmsqv($0.baseAddress! + start, 1, &value, vDSP_Length(frameSize)) }
-            rms.append(value)
-            start += hop
+        var midi = [Double?](repeating: nil, count: n)
+        for t in 0..<n where f0.confidence[t] >= 0.6 && f0.loudnessDB[t] >= gate && f0.pitchHz[t] > 0 {
+            let m = 69 + 12 * log2(Double(f0.pitchHz[t]) / 440)
+            if m >= minMIDI && m <= maxMIDI { midi[t] = m }
         }
-        let sorted = rms.sorted()
-        let loud = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
-        let gate = max(1e-4, loud * powf(10, -35 / 20))
 
-        var frames: [Frame] = []
-        frames.reserveCapacity(rms.count)
-        samples.withUnsafeBufferPointer { pointer in
-            for (i, level) in rms.enumerated() {
-                let s = i * hop
-                var midi: Double?
-                if level >= gate, let (f0, confidence) = yin.detect(pointer.baseAddress! + s), confidence >= 0.85 {
-                    midi = 69 + 12 * log2(f0 / 440)
-                }
-                frames.append(Frame(center: s + frameSize / 2, midi: midi))
-            }
+        // 前後 ±12 フレーム（約0.2秒）の中央値から 7 半音以上離れたフレームはオクターブ誤検出として除く
+        var cleaned = midi
+        for t in 0..<n {
+            guard let m = midi[t] else { continue }
+            var neighbors: [Double] = []
+            for u in max(0, t - 12)...min(n - 1, t + 12) { if let v = midi[u] { neighbors.append(v) } }
+            guard neighbors.count >= 5 else { cleaned[t] = nil; continue }
+            neighbors.sort()
+            if abs(m - neighbors[neighbors.count / 2]) > 7 { cleaned[t] = nil }
         }
-        return frames
+        return cleaned
     }
 
     // MARK: - 2. 安定区間
 
-    /// 隣のフレームとの差が小さいまま続く区間（約0.12秒以上）
-    private static func stableRuns(_ frames: [Frame]) -> [[Int]] {
+    /// 隣のフレームとの差が 1 半音未満のまま約0.1秒以上続く区間
+    private static func stableRuns(_ frames: [Double?]) -> [[Int]] {
         var runs: [[Int]] = []
         var current: [Int] = []
         func flush() {
-            if current.count >= 10 { runs.append(current) }
+            if current.count >= 6 { runs.append(current) }
             current = []
         }
-        for (i, frame) in frames.enumerated() {
-            guard let midi = frame.midi else { flush(); continue }
-            if let last = current.last, let prev = frames[last].midi, abs(midi - prev) > 0.8 {
-                flush()   // 急な跳躍（オクターブ誤検出など）で区切る
-            }
-            current.append(i)
+        for (t, m) in frames.enumerated() {
+            guard let m else { flush(); continue }
+            if let last = current.last, let previous = frames[last], abs(m - previous) >= 1 { flush() }
+            current.append(t)
         }
         flush()
         return runs
@@ -105,165 +99,144 @@ enum VocalRangeAnalyzer {
 
     enum Kind { case chest, falsetto, unknown }
 
-    struct ClassifiedRun {
-        let indices: [Int]
-        let kind: Kind
-    }
-
-    private static func classify(_ runs: [[Int]], frames: [Frame], samples: [Float],
-                                 sampleRate: Double) -> [ClassifiedRun] {
+    /// 大きいほど裏声らしい（基音が強く、倍音が少ない）
+    private static func timbreScore(_ run: [Int], frames: [Double?], audio: [Float]) -> Double? {
         let size = 2048
         let fft = FFTHelper(size: size)
         var power = [Float](repeating: 0, count: size / 2)
-        let binHz = sampleRate / Double(size)
+        let binHz = SwiftF0.sampleRate / Double(size)
+        var scores: [Double] = []
 
-        return runs.map { run in
-            var scores: [Double] = []
-            for index in stride(from: 0, to: run.count, by: 4) {
-                let frame = frames[run[index]]
-                guard let midi = frame.midi else { continue }
-                let start = frame.center - size / 2
-                guard start >= 0, start + size <= samples.count else { continue }
-                fft.power(samples, start: start, into: &power)
-                let f0 = 440 * pow(2, (midi - 69) / 12)
+        for index in stride(from: 0, to: run.count, by: 3) {
+            guard let m = frames[run[index]] else { continue }
+            let center = run[index] * SwiftF0.hop + SwiftF0.hop / 2
+            let start = center - size / 2
+            guard start >= 0, start + size <= audio.count else { continue }
+            fft.power(audio, start: start, into: &power)
+            let f0 = 440 * pow(2, (m - 69) / 12)
 
-                func harmonic(_ k: Int) -> Double? {
-                    let f = f0 * Double(k)
-                    guard f < sampleRate / 2 - 100 else { return nil }
-                    let center = f / binHz
-                    let width = max(2.0, center * 0.03)
-                    let lo = max(1, Int(center - width)), hi = min(power.count - 1, Int(center + width))
-                    guard lo <= hi else { return nil }
-                    return Double(power[lo...hi].max() ?? 0)
-                }
-                guard let h1 = harmonic(1), let h2 = harmonic(2), h1 > 0, h2 > 0 else { continue }
-                var upper = 0.0
-                for k in 2...8 { upper += harmonic(k) ?? 0 }
-                let h1h2 = 10 * log10(h1 / h2)                  // 裏声は基音が強く大きくなる
-                let richness = 10 * log10(max(upper, 1e-12) / h1) // 地声は倍音が豊かで大きくなる
-                scores.append(h1h2 - 0.7 * richness)
+            func harmonic(_ k: Int) -> Double? {
+                let f = f0 * Double(k)
+                guard f < SwiftF0.sampleRate / 2 - 200 else { return nil }
+                let c = f / binHz
+                let width = max(2.0, c * 0.03)
+                let lo = max(1, Int(c - width)), hi = min(power.count - 1, Int(c + width))
+                guard lo <= hi else { return nil }
+                return Double(power[lo...hi].max() ?? 0)
             }
-            guard scores.count >= 2 else { return ClassifiedRun(indices: run, kind: .unknown) }
-            let score = scores.sorted()[scores.count / 2]
-            // 中間は無理に分類しない
-            let kind: Kind = score > 7 ? .falsetto : (score < 1 ? .chest : .unknown)
-            return ClassifiedRun(indices: run, kind: kind)
+            guard let h1 = harmonic(1), let h2 = harmonic(2), h1 > 0, h2 > 0 else { continue }
+            var upper = 0.0
+            for k in 2...10 { upper += harmonic(k) ?? 0 }
+            let h1h2 = 10 * log10(h1 / h2)
+            let richness = 10 * log10(max(upper, 1e-12) / h1)
+            scores.append(h1h2 - 0.7 * richness)
         }
+        guard scores.count >= 2 else { return nil }
+        scores.sort()
+        return scores[scores.count / 2]
+    }
+
+    /// その人の声に合わせて判定する
+    /// - 点数の分布を2つに分けるしきい値（大津の方法）を求め、はっきり分かれていればそれを使う
+    /// - 地声と判定された区間の上側と、裏声と判定された区間の下側から換声点を推定し、
+    ///   換声点より十分低い区間は地声、十分高く点数も裏声寄りの区間は裏声とする
+    private static func classify(_ scored: [([Int], Double?)], frames: [Double?]) -> [([Int], Kind)] {
+        let valid = scored.compactMap { run, score in score.map { (run, $0) } }
+        guard !valid.isEmpty else { return scored.map { ($0.0, .unknown) } }
+
+        // 1. 点数のしきい値（区間の長さで重み付け）
+        var chestLimit = 1.0, falsettoLimit = 7.0
+        if let split = otsu(valid.map { ($0.1, Double($0.0.count)) }) {
+            chestLimit = min(split.threshold - 1.5, 3)
+            falsettoLimit = max(split.threshold + 1.5, 4)
+        }
+
+        func pitch(_ run: [Int]) -> Double {
+            let values = run.compactMap { frames[$0] }.sorted()
+            return values[values.count / 2]
+        }
+
+        var labels: [Kind] = valid.map { _, s in s > falsettoLimit ? .falsetto : (s < chestLimit ? .chest : .unknown) }
+
+        // 2. 換声点の推定
+        let chestPitches = zip(valid, labels).filter { $1 == .chest }.map { pitch($0.0.0) }.sorted()
+        let falsettoPitches = zip(valid, labels).filter { $1 == .falsetto }.map { pitch($0.0.0) }.sorted()
+        if chestPitches.count >= 5 && falsettoPitches.count >= 3 {
+            let chestTop = chestPitches[Int(Double(chestPitches.count - 1) * 0.9)]
+            let falsettoBottom = falsettoPitches[Int(Double(falsettoPitches.count - 1) * 0.1)]
+            let breakPoint = (chestTop + falsettoBottom) / 2
+            for i in labels.indices {
+                let p = pitch(valid[i].0), s = valid[i].1
+                // 換声点より 4 半音以上低い裏声判定は、まず裏声ではない
+                if labels[i] == .falsetto && p < breakPoint - 4 { labels[i] = .unknown }
+                // 換声点より低く、点数も中間なら地声
+                if labels[i] == .unknown && p < breakPoint - 2 && s < falsettoLimit - 1 { labels[i] = .chest }
+                // 換声点より十分高く、点数が地声寄りでなければ裏声
+                if labels[i] == .unknown && p > breakPoint + 3 && s > chestLimit + 1 { labels[i] = .falsetto }
+            }
+        }
+
+        var result: [([Int], Kind)] = zip(valid, labels).map { ($0.0, $1) }
+        result += scored.filter { $0.1 == nil }.map { ($0.0, .unknown) }
+        return result
+    }
+
+    /// 重み付き1次元データを2群に分けるしきい値。分かれ方がはっきりしないときは nil
+    private static func otsu(_ values: [(Double, Double)]) -> (threshold: Double, separation: Double)? {
+        guard values.count >= 6 else { return nil }
+        let sorted = values.sorted { $0.0 < $1.0 }
+        let total = sorted.reduce(0) { $0 + $1.1 }
+        let mean = sorted.reduce(0) { $0 + $1.0 * $1.1 } / total
+        let variance = sorted.reduce(0) { $0 + pow($1.0 - mean, 2) * $1.1 } / total
+        guard variance > 1e-6 else { return nil }
+
+        var best: (Double, Double)?
+        var w0 = 0.0, s0 = 0.0
+        for i in 0..<(sorted.count - 1) {
+            w0 += sorted[i].1
+            s0 += sorted[i].0 * sorted[i].1
+            let w1 = total - w0
+            guard w0 / total >= 0.1, w1 / total >= 0.05 else { continue }
+            let m0 = s0 / w0, m1 = (mean * total - s0) / w1
+            let between = (w0 / total) * (w1 / total) * pow(m1 - m0, 2)
+            if best == nil || between > best!.1 { best = ((sorted[i].0 + sorted[i + 1].0) / 2, between) }
+        }
+        guard let best, best.1 / variance > 0.5 else { return nil }   // 2つの山がはっきりしているときだけ
+        return (best.0, best.1 / variance)
     }
 
     // MARK: - 4. 音域
 
-    /// 合計で約0.2秒以上（かつ全体の0.5%以上）歌われた音だけを使う
-    private static func range(of notes: [Int]) -> NoteRange? {
+    /// - 音ごとの合計時間が約0.1秒以上
+    /// - 最高音は2区間以上、または1区間で0.25秒以上歌われている
+    /// - 最高音側は、となりの音から 4 半音以上離れた端の音を外れ値として除く
+    private static func range(of notes: [Int], runs: [Int: Int]) -> NoteRange? {
         guard !notes.isEmpty else { return nil }
         var counts: [Int: Int] = [:]
         for note in notes { counts[note, default: 0] += 1 }
-        let required = max(17, Int(Double(notes.count) * 0.005))
-        let reliable = counts.filter { $0.value >= required }.map(\.key)
-        guard let low = reliable.min(), let high = reliable.max() else { return nil }
-        return NoteRange(lowest: low, highest: high)
-    }
-}
+        let minFrames = 6                                         // 約0.1秒
+        let candidates = counts.filter { $0.value >= minFrames }.map(\.key).sorted()
+        guard !candidates.isEmpty else { return nil }
 
-/// YIN による基本周波数推定（自己相関は FFT で計算）
-final class YIN {
-    private let size: Int
-    private let fftSize: Int
-    private let log2n: vDSP_Length
-    private let setup: FFTSetup
-    private let sampleRate: Double
-    private let minLag: Int
-    private let maxLag: Int
-    private let threshold: Float = 0.15
-
-    private var padded: [Float]
-    private var real: [Float]
-    private var imag: [Float]
-    private var acf: [Float]
-    private var energy: [Double]
-    private var cmnd: [Float]
-
-    init(size: Int, sampleRate: Double, minF0: Double, maxF0: Double) {
-        self.size = size
-        fftSize = size * 2
-        log2n = vDSP_Length(log2(Double(fftSize)))
-        setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
-        self.sampleRate = sampleRate
-        minLag = max(2, Int(sampleRate / maxF0))
-        maxLag = min(size / 2, Int(sampleRate / minF0) + 1)
-        padded = [Float](repeating: 0, count: fftSize)
-        real = [Float](repeating: 0, count: fftSize / 2)
-        imag = [Float](repeating: 0, count: fftSize / 2)
-        acf = [Float](repeating: 0, count: fftSize)
-        energy = [Double](repeating: 0, count: size + 1)
-        cmnd = [Float](repeating: 1, count: size / 2 + 2)
-    }
-
-    deinit { vDSP_destroy_fftsetup(setup) }
-
-    /// 戻り値: (周波数 Hz, 信頼度 0〜1)。周期性がはっきりしないときは nil
-    func detect(_ frame: UnsafePointer<Float>) -> (Double, Double)? {
-        let half = fftSize / 2
-        for i in 0..<size { padded[i] = frame[i] }
-        for i in size..<fftSize { padded[i] = 0 }
-        for i in 0..<size { energy[i + 1] = energy[i] + Double(padded[i] * padded[i]) }
-        guard energy[size] > 1e-8 else { return nil }
-
-        // 自己相関 = 逆FFT(|FFT|^2)
-        real.withUnsafeMutableBufferPointer { rp in
-            imag.withUnsafeMutableBufferPointer { ip in
-                var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
-                padded.withUnsafeBufferPointer { p in
-                    p.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
-                        vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
-                    }
-                }
-                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                let dc = rp[0] * rp[0], nyquist = ip[0] * ip[0]
-                for k in 1..<half {
-                    rp[k] = rp[k] * rp[k] + ip[k] * ip[k]
-                    ip[k] = 0
-                }
-                rp[0] = dc
-                ip[0] = nyquist
-                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_INVERSE))
-                acf.withUnsafeMutableBufferPointer { ap in
-                    ap.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
-                        vDSP_ztoc(&split, 1, $0, 2, vDSP_Length(half))
-                    }
-                }
-            }
+        // 最高音側：外れ値を除く
+        var high = candidates.count - 1
+        while high > 0 {
+            let note = candidates[high]
+            let solid = (runs[note] ?? 0) >= 2 || (counts[note] ?? 0) >= 16
+            let gap = note - candidates[high - 1]
+            if solid && gap < 4 { break }
+            high -= 1
         }
-        guard acf[0] > 0 else { return nil }
-        let scale = energy[size] / Double(acf[0])   // FFT のスケールを実際の自己相関に合わせる
-
-        // 差分関数 → 累積平均正規化
-        var running = 0.0
-        cmnd[0] = 1
-        for tau in 1...maxLag {
-            let d = (energy[size - tau] - energy[0]) + (energy[size] - energy[tau]) - 2 * Double(acf[tau]) * scale
-            running += max(0, d)
-            cmnd[tau] = running > 0 ? Float(max(0, d) * Double(tau) / running) : 1
+        // 最低音側：低い声は短く小さいので条件はゆるめにする
+        // しっかり歌われた音（2区間以上 or 0.25秒以上）は 8 半音未満の離れなら残す。一瞬の音は 4 半音未満のときだけ
+        var low = 0
+        while low < high {
+            let note = candidates[low]
+            let solid = (runs[note] ?? 0) >= 2 || (counts[note] ?? 0) >= 16
+            let gap = candidates[low + 1] - note
+            if (solid && gap < 8) || gap < 4 { break }
+            low += 1
         }
-
-        // しきい値を下回った最初の谷
-        var tau = minLag
-        while tau < maxLag {
-            if cmnd[tau] < threshold {
-                while tau + 1 < maxLag && cmnd[tau + 1] < cmnd[tau] { tau += 1 }
-                break
-            }
-            tau += 1
-        }
-        guard tau < maxLag, cmnd[tau] < threshold else { return nil }
-
-        // 放物線補間で周期を細かく求める
-        var period = Double(tau)
-        if tau > 1 && tau + 1 <= maxLag {
-            let a = Double(cmnd[tau - 1]), b = Double(cmnd[tau]), c = Double(cmnd[tau + 1])
-            let denominator = a - 2 * b + c
-            if denominator != 0 { period += max(-0.5, min(0.5, 0.5 * (a - c) / denominator)) }
-        }
-        return (sampleRate / period, Double(1 - cmnd[tau]))
+        return NoteRange(lowest: candidates[low], highest: candidates[high])
     }
 }

@@ -34,6 +34,11 @@ targets:
     platform: iOS
     sources:
       - path: MusicApp
+        excludes:
+          - "Resources/**"
+      # キー推定モデル（drone-v2, MIT）をアプリ本体に同梱
+      - path: MusicApp/Resources
+        buildPhase: resources
     dependencies:
       - package: DemucsMLX
         product: DemucsMLX

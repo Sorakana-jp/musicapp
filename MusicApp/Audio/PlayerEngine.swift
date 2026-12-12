@@ -9,6 +9,8 @@ struct MetronomeConfig: Equatable {
     var baseOffset: Double = 0
     /// アクセントの位置（0〜beatsPerBar-1 拍ずらす）
     var accentShift = 0
+    /// 拍そのものを半拍ずらす（曲の拍が裏に来てしまうとき用）
+    var halfBeatShift = false
 
     var beatInterval: Double { 60 / max(bpm, 1) }
 }
@@ -168,7 +170,8 @@ final class PlayerEngine: ObservableObject {
 
     private func applyMetronome() {
         setClickSchedule(ClickSchedule(bpm: metronome.bpm,
-                                       offset: metronome.baseOffset,
+                                       offset: metronome.baseOffset
+                                           + (metronome.halfBeatShift ? metronome.beatInterval / 2 : 0),
                                        beatsPerBar: metronome.beatsPerBar,
                                        accentShift: metronome.accentShift))
     }

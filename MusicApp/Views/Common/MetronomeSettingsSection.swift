@@ -85,6 +85,16 @@ struct MetronomeControls: View {
                 RoundButton(systemName: "chevron.right", size: 36) { shiftAccent(1) }
                     .accessibilityLabel("アクセントを1拍進める")
             }
+
+            // 拍の位置そのものが合わないとき：クリック全体を半拍ずらす
+            HStack {
+                Text("拍を半拍ずらす")
+                    .font(.subheadline)
+                Spacer()
+                Toggle("拍を半拍ずらす", isOn: $player.metronome.halfBeatShift)
+                    .labelsHidden()
+            }
+            .padding(.top, 4)
         }
     }
 
@@ -195,7 +205,7 @@ struct MetronomeSettingsSection: View {
             MetronomeControls(player: player)
                 .padding(.vertical, 10)
         } footer: {
-            Text("曲の最初の音を1拍目にしてクリックを鳴らします。アクセント（高い音）が曲の1拍目とずれるときは、アクセントの位置を変えてください。再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます")
+            Text("曲の最初の音を1拍目にしてクリックを鳴らします。アクセント（高い音）が曲の1拍目とずれるときはアクセントの位置を、クリック自体が曲の拍の裏で鳴るときは「拍を半拍ずらす」を使ってください。再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます")
         }
     }
 }

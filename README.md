@@ -40,3 +40,10 @@ builder ios share                          # MobAI で確認
 | M7 | YouTube URL 読み込み | 実装済み（ビルド確認待ち） |
 | M8 | Audio to MIDI（MIDI 出力） | 未着手 |
 | M9 | 楽譜表示・MusicXML/PDF 書き出し | 未着手 |
+
+## 使用モデル（アプリに同梱）
+
+| ファイル | 用途 | 出典 / ライセンス |
+|---|---|---|
+| `Resources/drone-v2.safetensors` | キー推定 | lvndry/drone（MIT） |
+| `Resources/swiftf0.safetensors` | ボーカルの音高推定 | lars76/swift-f0（MIT）の ONNX から重みを書き出したもの |

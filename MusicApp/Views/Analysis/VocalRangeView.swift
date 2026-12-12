@@ -19,8 +19,8 @@ struct VocalRangeView: View {
     var body: some View {
         Form {
             if let result, !isRunning {
-                rangeSection("地声", range: result.chest, icon: "person.wave.2")
-                rangeSection("裏声", range: result.falsetto, icon: "wind")
+                rangeSection("地声", range: result.chest, icon: "person.wave.2", showLowest: true)
+                rangeSection("裏声", range: result.falsetto, icon: "wind", showLowest: false)
                 infoSection(result)
             } else {
                 runSection
@@ -31,7 +31,7 @@ struct VocalRangeView: View {
             if result != nil && !isRunning { PlayerBar(player: player) }
         }
         .task {
-            if result != nil { await loadVocals() }
+            if result != nil { loadPlayer(source.url) }
         }
         .onDisappear {
             task?.cancel()
@@ -45,7 +45,7 @@ struct VocalRangeView: View {
         Section {
             if isRunning {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(isAnalyzingRange ? "音域を解析中…" : (separation.phase.isRunning ? separation.phase.message : "準備中…"))
+                    Text(isAnalyzingRange ? "音域を解析中…" : (separation.phase.isRunning ? separation.phase.message.replacingOccurrences(of: "分離中", with: "ボーカル抽出中") : "準備中…"))
                     if !isAnalyzingRange, let fraction = separation.phase.fraction {
                         ProgressView(value: fraction)
                     } else {
@@ -76,11 +76,11 @@ struct VocalRangeView: View {
 
     // MARK: - 結果
 
-    private func rangeSection(_ title: String, range: NoteRange?, icon: String) -> some View {
+    private func rangeSection(_ title: String, range: NoteRange?, icon: String, showLowest: Bool) -> some View {
         Section {
             if let range {
                 NoteRow(label: "最高音", midi: range.highest)
-                NoteRow(label: "最低音", midi: range.lowest)
+                if showLowest { NoteRow(label: "最低音", midi: range.lowest) }
             } else {
                 Text("検出できませんでした").foregroundStyle(.secondary)
             }
@@ -131,18 +131,13 @@ struct VocalRangeView: View {
                 }.value
                 try Task.checkCancellation()
                 model.setVocalRange(result)
-                loadPlayer(vocals)
+                loadPlayer(source.url)
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { model.errorMessage = "音域の推定に失敗しました: \(error.localizedDescription)" }
             }
             _ = await keyBPM
         }
-    }
-
-    private func loadVocals() async {
-        guard let url = try? await separation.vocals(for: source) else { return }
-        loadPlayer(url)
     }
 
     private func loadPlayer(_ url: URL) {

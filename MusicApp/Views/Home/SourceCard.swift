@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -9,6 +10,7 @@ struct SourceCard: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showURLInput = false
     @State private var urlText = ""
+    @State private var shareItem: ShareFile?
 
     private static let fileTypes: [UTType] = [.audio, .movie, .audiovisualContent]
         + ["flac", "ogg", "opus"].compactMap { UTType(filenameExtension: $0) }
@@ -25,6 +27,21 @@ struct SourceCard: View {
                         Text(TimeFormat.string(source.duration))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                // 長押しで保存・共有
+                .contextMenu {
+                    Button {
+                        Task { await export(source, format: .wav) }
+                    } label: {
+                        Label("WAVで保存・共有", systemImage: "waveform")
+                    }
+                    Button {
+                        Task { await export(source, format: .m4a) }
+                    } label: {
+                        Label("M4Aで保存・共有", systemImage: "music.note")
                     }
                 }
             } else {
@@ -76,6 +93,10 @@ struct SourceCard: View {
         } message: {
             Text("YouTubeの動画URLを入力してください（youtu.be も可）")
         }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(url: item.url)
+                .presentationDetents([.medium, .large])
+        }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: Self.fileTypes) { result in
             switch result {
             case .success(let url): Task { await model.importFile(url) }
@@ -90,6 +111,36 @@ struct SourceCard: View {
             }
         }
     }
+}
+
+extension SourceCard {
+    /// 読み込んだ音源（内部形式）を WAV / M4A に書き出して共有シートを出す
+    fileprivate func export(_ source: AudioSource, format: MixFormat) async {
+        let url = FileStore.exportURL(base: source.name, suffix: "source", ext: format.rawValue)
+        let input = source.url
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try MixExporter.export(tracks: [input], gains: [1], format: format, to: url)
+            }.value
+            shareItem = ShareFile(url: url)
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// 共有シート（ファイルに保存・AirDrop など）
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct IconCircle: View {
