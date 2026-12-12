@@ -22,24 +22,39 @@ enum VocalRangeAnalyzer {
 
         var chest: [Int] = [], falsetto: [Int] = []
         var chestRuns: [Int: Int] = [:], falsettoRuns: [Int: Int] = [:]
+        var all: [Int] = [], allRuns: [Int: Int] = [:]
         var voiced = 0, unknown = 0
         for (run, kind) in classified {
-            let notes = run.map { Int(frames[$0]!.rounded()) }
-            voiced += notes.count
+            // 区間の音はフレームごとに丸めず、区間全体の中央値で1つの音に決める
+            // （ビブラートやしゃくりで半音上下にはみ出たフレームが端の音になるのを防ぐ）
+            let note = Int(medianPitch(run, frames).rounded())
+            let notes = [Int](repeating: note, count: run.count)
+            voiced += run.count
+            all += notes
+            allRuns[note, default: 0] += 1
             switch kind {
             case .chest:
                 chest += notes
-                for n in Set(notes) { chestRuns[n, default: 0] += 1 }
+                chestRuns[note, default: 0] += 1
             case .falsetto:
                 falsetto += notes
-                for n in Set(notes) { falsettoRuns[n, default: 0] += 1 }
+                falsettoRuns[note, default: 0] += 1
             case .unknown:
-                unknown += notes.count
+                unknown += run.count
             }
+        }
+        // 最低音は地声・裏声の判定に関係なく、歌った音すべての中から決める（低い音はすべて地声とみなす）
+        let chestRange = range(of: chest, runs: chestRuns)
+        let lowest = range(of: all, runs: allRuns)?.lowest
+        let chestResult: NoteRange?
+        if let chestRange {
+            chestResult = NoteRange(lowest: min(lowest ?? chestRange.lowest, chestRange.lowest), highest: chestRange.highest)
+        } else {
+            chestResult = nil
         }
         return VocalRangeResult(
             sourceID: sourceID,
-            chest: range(of: chest, runs: chestRuns),
+            chest: chestResult,
             falsetto: range(of: falsetto, runs: falsettoRuns),
             voicedSeconds: Double(voiced) * SwiftF0.frameSeconds,
             unknownRatio: voiced > 0 ? Double(unknown) / Double(voiced) : 0
@@ -58,7 +73,8 @@ enum VocalRangeAnalyzer {
         let gate = loud - 38
 
         var midi = [Double?](repeating: nil, count: n)
-        for t in 0..<n where f0.confidence[t] >= 0.6 && f0.loudnessDB[t] >= gate && f0.pitchHz[t] > 0 {
+        // 0.5 はモデル作者が定めた「有声」の基準。0.6 だと息っぽい低音が落ちていた
+        for t in 0..<n where f0.confidence[t] >= 0.5 && f0.loudnessDB[t] >= gate && f0.pitchHz[t] > 0 {
             let m = 69 + 12 * log2(Double(f0.pitchHz[t]) / 440)
             if m >= minMIDI && m <= maxMIDI { midi[t] = m }
         }
@@ -74,6 +90,11 @@ enum VocalRangeAnalyzer {
             if abs(m - neighbors[neighbors.count / 2]) > 7 { cleaned[t] = nil }
         }
         return cleaned
+    }
+
+    private static func medianPitch(_ run: [Int], _ frames: [Double?]) -> Double {
+        let values = run.compactMap { frames[$0] }.sorted()
+        return values.isEmpty ? 0 : values[values.count / 2]
     }
 
     // MARK: - 2. 安定区間
@@ -151,10 +172,7 @@ enum VocalRangeAnalyzer {
             falsettoLimit = max(split.threshold + 1.5, 4)
         }
 
-        func pitch(_ run: [Int]) -> Double {
-            let values = run.compactMap { frames[$0] }.sorted()
-            return values[values.count / 2]
-        }
+        func pitch(_ run: [Int]) -> Double { medianPitch(run, frames) }
 
         var labels: [Kind] = valid.map { _, s in s > falsettoLimit ? .falsetto : (s < chestLimit ? .chest : .unknown) }
 
@@ -167,12 +185,17 @@ enum VocalRangeAnalyzer {
             let breakPoint = (chestTop + falsettoBottom) / 2
             for i in labels.indices {
                 let p = pitch(valid[i].0), s = valid[i].1
-                // 換声点より 4 半音以上低い裏声判定は、まず裏声ではない
-                if labels[i] == .falsetto && p < breakPoint - 4 { labels[i] = .unknown }
+                // 換声点より 4 半音以上低い声は地声（息っぽく小さい低音は倍音が少なく「裏声らしく」見えるため）
+                if p < breakPoint - 4 { labels[i] = .chest; continue }
                 // 換声点より低く、点数も中間なら地声
                 if labels[i] == .unknown && p < breakPoint - 2 && s < falsettoLimit - 1 { labels[i] = .chest }
                 // 換声点より十分高く、点数が地声寄りでなければ裏声
                 if labels[i] == .unknown && p > breakPoint + 3 && s > chestLimit + 1 { labels[i] = .falsetto }
+            }
+        } else {
+            // 裏声がほとんど無い曲：裏声ほど強い特徴がない区間は地声とみなす
+            for i in labels.indices where labels[i] == .unknown && valid[i].1 < falsettoLimit {
+                labels[i] = .chest
             }
         }
 
