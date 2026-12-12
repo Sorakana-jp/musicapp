@@ -43,7 +43,6 @@ struct FeatureHomeView: View {
             case .silenceCut: SilenceCutView(source: source)
             case .keyBPM: KeyBPMView(source: source)
             case .vocalRange: VocalRangeView(source: source, separation: model.separation)
-            case .midi: MIDIView(source: source)
             default: Text("準備中です")
             }
         } else {
