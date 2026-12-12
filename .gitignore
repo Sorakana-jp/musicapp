@@ -1,3 +1,6 @@
+# MuScriptor の元の重み・検証用（大きいのでコミットしない）
+muscriptor/
+
 # Xcode (XcodeGen で生成)
 *.xcodeproj/
 DerivedData/

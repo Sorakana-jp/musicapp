@@ -195,7 +195,7 @@ struct SeparationView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
             }
             Button("ミキサーをリセット", role: .destructive) {
-                volumes = Array(repeating: 1, count: output.tracks.count)
+                volumes = Array(repeating: Self.unityPosition, count: output.tracks.count)
                 muted = []
                 soloed = []
             }
@@ -246,7 +246,7 @@ struct SeparationView: View {
 
     private func volumeBinding(_ index: Int) -> Binding<Float> {
         Binding(
-            get: { volumes.indices.contains(index) ? volumes[index] : 1 },
+            get: { volumes.indices.contains(index) ? volumes[index] : Self.unityPosition },
             set: { if volumes.indices.contains(index) { volumes[index] = $0 } }
         )
     }
@@ -257,8 +257,17 @@ struct SeparationView: View {
         return soloed.isEmpty || soloed.contains(index)
     }
 
+    /// スライダーの初期位置（ここが元の音量）。右端で約2倍（+6dB）、左端で無音
+    static let unityPosition: Float = 0.7
+
+    /// スライダーの位置 → 音量。2乗にして、耳で聞いた変化がスライダーの動きと合うようにする
+    static func gain(position: Float) -> Float {
+        let x = position / unityPosition
+        return x * x
+    }
+
     private func gains() -> [Float] {
-        volumes.indices.map { isAudible($0) ? volumes[$0] : 0 }
+        volumes.indices.map { isAudible($0) ? Self.gain(position: volumes[$0]) : 0 }
     }
 
     private func applyGains() {
@@ -275,7 +284,7 @@ struct SeparationView: View {
         }
         if let output {
             if volumes.count != output.tracks.count || output.parts != parts {
-                volumes = Array(repeating: 1, count: output.tracks.count)
+                volumes = Array(repeating: Self.unityPosition, count: output.tracks.count)
                 muted = []
                 soloed = []
             }

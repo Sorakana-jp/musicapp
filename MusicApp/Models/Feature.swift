@@ -75,8 +75,7 @@ enum Feature: String, Identifiable, Hashable {
     /// 未実装の機能は実装予定のマイルストーンを返す
     var plannedMilestone: String? {
         switch self {
-        case .midi: "M8"
-        case .stems, .karaoke, .harmony, .metronome, .silenceCut, .keyBPM, .vocalRange: nil
+        case .midi, .stems, .karaoke, .harmony, .metronome, .silenceCut, .keyBPM, .vocalRange: nil
         }
     }
 }
