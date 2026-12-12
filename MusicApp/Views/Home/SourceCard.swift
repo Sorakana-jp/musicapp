@@ -12,6 +12,7 @@ struct SourceCard: View {
     @State private var urlText = ""
     @State private var shareItem: ShareFile?
     @State private var showHistory = false
+    @State private var showYouTube = false
 
     private static let fileTypes: [UTType] = [.audio, .movie, .audiovisualContent]
         + ["flac", "ogg", "opus"].compactMap { UTType(filenameExtension: $0) }
@@ -69,6 +70,9 @@ struct SourceCard: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("カメラロールから読み込む")
+                IconButton(systemName: "magnifyingglass", label: "YouTubeで探す") {
+                    showYouTube = true
+                }
                 IconButton(systemName: "link", label: "URLから読み込む") {
                     urlText = ""
                     showURLInput = true
@@ -97,6 +101,11 @@ struct SourceCard: View {
             }
         } message: {
             Text("YouTubeの動画URLを入力してください（youtu.be も可）")
+        }
+        .fullScreenCover(isPresented: $showYouTube) {
+            YouTubeSearchView { url in
+                Task { await model.importURL(url) }
+            }
         }
         .sheet(isPresented: $showHistory) {
             HistoryView(history: model.history)
