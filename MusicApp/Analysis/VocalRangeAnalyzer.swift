@@ -22,12 +22,16 @@ enum VocalRangeAnalyzer {
 
         var chest: [Int] = [], falsetto: [Int] = []
         var chestRuns: [Int: Int] = [:], falsettoRuns: [Int: Int] = [:]
+        // 曲全体の音程のずれ（録音や歌い方で全体が数十セント低い/高いことがある）を推定して補正する
+        let plateaus = classified.map { plateauPitch($0.0, frames) }
+        let tuning = tuningOffset(plateaus)
+
         var all: [Int] = [], allRuns: [Int: Int] = [:]
         var voiced = 0, unknown = 0
-        for (run, kind) in classified {
-            // 区間の音はフレームごとに丸めず、区間全体の中央値で1つの音に決める
-            // （ビブラートやしゃくりで半音上下にはみ出たフレームが端の音になるのを防ぐ）
-            let note = Int(medianPitch(run, frames).rounded())
+        for ((run, kind), plateau) in zip(classified, plateaus) {
+            // 区間の音は、しゃくり・語尾の下がりを除いた「安定して伸ばしている部分」の中央値から、
+            // 曲全体の音程のずれを差し引いて1つに決める
+            let note = Int((plateau - tuning).rounded())
             let notes = [Int](repeating: note, count: run.count)
             voiced += run.count
             all += notes
@@ -90,6 +94,36 @@ enum VocalRangeAnalyzer {
             if abs(m - neighbors[neighbors.count / 2]) > 7 { cleaned[t] = nil }
         }
         return cleaned
+    }
+
+    /// 区間のうち、後半の中央値から 0.5 半音以内にある部分（伸ばしている部分）の中央値
+    /// しゃくり（下から当てる）や語尾のフォールで区間全体の中央値が下に引っ張られるのを防ぐ
+    private static func plateauPitch(_ run: [Int], _ frames: [Double?]) -> Double {
+        let values = run.compactMap { frames[$0] }
+        guard values.count >= 4 else { return medianPitch(run, frames) }
+        let secondHalf = Array(values[(values.count / 2)...]).sorted()
+        let reference = secondHalf[secondHalf.count / 2]
+        let near = values.indices.filter { abs(values[$0] - reference) < 0.5 }
+        guard let first = near.first, let last = near.last, near.count >= 4 else { return medianPitch(run, frames) }
+        let core = values[first...last].sorted()
+        return core[core.count / 2]
+    }
+
+    /// 曲全体の音程のずれ（半音単位、-0.5〜0.5）。各区間の音が平均律から同じ方向にずれていればその量を返す
+    /// ずれが小さすぎる・大きすぎる（どちらに丸めるか判断できない）ときは 0
+    private static func tuningOffset(_ pitches: [Double]) -> Double {
+        guard pitches.count >= 8 else { return 0 }
+        var x = 0.0, y = 0.0
+        for p in pitches {
+            let angle = 2 * Double.pi * (p - p.rounded())
+            x += cos(angle)
+            y += sin(angle)
+        }
+        // ばらつきが大きい（音程が定まらない）ときは補正しない
+        let strength = sqrt(x * x + y * y) / Double(pitches.count)
+        guard strength > 0.5 else { return 0 }
+        let offset = atan2(y, x) / (2 * Double.pi)
+        return abs(offset) <= 0.4 ? offset : 0
     }
 
     private static func medianPitch(_ run: [Int], _ frames: [Double?]) -> Double {
