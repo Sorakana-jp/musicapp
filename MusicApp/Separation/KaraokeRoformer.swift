@@ -2,9 +2,11 @@ import Accelerate
 import Foundation
 import MLX
 
-/// BS-RoFormer karaoke（anvuew, GPL-3.0）の Swift / MLX 移植。分離済みのボーカルをメインとハモリに分ける
+/// BS-RoFormer karaoke（anvuew, GPL-3.0）の Swift / MLX 移植。曲からメインボーカルだけを取り出す
 ///
-/// - モデルの出力は「メイン以外」。ボーカルだけを入れると、それがハモリになる。メイン = ボーカル − ハモリ
+/// - 入力は「元の曲」（伴奏込み）。モデルの出力は「メインボーカル」
+///   （伴奏のないボーカルだけを入れると正しく分かれない。実際の曲で確認済み）
+/// - ハモリ = Demucs で取り出したボーカル − メイン
 /// - 構成：STFT（n_fft 2048, hop 512, 周期 Hann）→ 62 帯域に分けて 256 次元へ → 時間方向・周波数方向の
 ///   Transformer を交互に 12 段 → 帯域ごとにマスクを推定 → 複素マスクを掛けて逆 STFT
 /// - 重みは元のチェックポイントから fp16 で書き出したもの。この並びの計算が、公開されている ONNX 版と
@@ -13,10 +15,11 @@ final class KaraokeRoformer: @unchecked Sendable {
     static let nFFT = 2048
     static let hop = 512
     static let chunk = 352_800              // 1回に処理する長さ（8秒）
-    static let step = chunk / 2             // 半分ずつ重ねる
-    static let fade = chunk / 10            // 区切りの端のフェード
+    /// 高精度：半分ずつ重ねて2回計算し平均。高速：1秒だけ重ねる
+    static func overlap(for quality: HarmonyQuality) -> Int { quality == .accurate ? chunk / 2 : 44_100 }
+    private static let silenceDB: Float = -50     // 高速：ボーカルの最大値からこれ以下の区切りは計算しない
     private static let dim = 256, heads = 8, dimHead = 64, depth = 12
-    private static let timeGroup = 8        // 時間方向の注意を何帯域ずつまとめて計算するか（メモリ対策）
+    private static let attentionBlock = 128 // 注意機構：キーをこの数ずつ区切って逐次計算（時間×時間の表を作らない）
 
     enum ModelError: LocalizedError {
         case missingModel
@@ -60,61 +63,110 @@ final class KaraokeRoformer: @unchecked Sendable {
 
     // MARK: - 分離（曲全体）
 
-    func separate(vocals: URL, lead leadURL: URL, backing backingURL: URL,
+    /// - Parameters:
+    ///   - mix: 元の曲（モデルの入力）
+    ///   - vocals: Demucs で取り出したボーカル（ハモリ = ボーカル − メイン の計算に使う）
+    func separate(mix: URL, vocals: URL, lead leadURL: URL, backing backingURL: URL,
+                  quality: HarmonyQuality,
                   progress: @escaping @Sendable (Double) -> Void) async throws {
+        let (mixL, mixR) = try StemIO.readStereo(mix)
         var (left, right) = try StemIO.readStereo(vocals)
-        let length = min(left.count, right.count)
+        let length = min(mixL.count, mixR.count, left.count, right.count)
         left.removeLast(left.count - length)
         right.removeLast(right.count - length)
 
-        let C = Self.chunk, S = Self.step
-        // 前後に余白を入れて、本物の音がフェード部分だけで処理されないようにする
-        let padFront = Self.fade
-        let padded = padFront + length + C
-        let chunkCount = max(1, (padded - C + S - 1) / S + 1)
+        let C = Self.chunk
+        let O = Self.overlap(for: quality)
+        let S = C - O
+        // 前後に重ね分の余白を入れ、曲の頭と終わりも他の部分と同じ回数だけ計算されるようにする
+        let padFront = quality == .accurate ? O : 0
+        let total = padFront + length
+        let chunkCount = max(1, (max(total - O, 1) + S - 1) / S)
+        let padded = (chunkCount - 1) * S + C
 
-        var acc = [[Float]](repeating: [Float](repeating: 0, count: padded + C), count: 2)
-        var weightSum = [Float](repeating: 0, count: padded + C)
-        let fadeWindow: [Float] = (0..<C).map { i in
-            let f = Float(Self.fade)
-            return min(1, Float(i + 1) / f, Float(C - i) / f)
+        // つなぎ方：高精度は三角窓で平均、高速は重ねた1秒だけ直線で切り替え
+        let ramp: [Float] = (0..<C).map { i in
+            if quality == .accurate {
+                return min(Float(i + 1), Float(C - i)) / Float(C / 2)
+            }
+            if i < O { return (Float(i) + 0.5) / Float(O) }
+            if i >= C - O { return (Float(C - i) - 0.5) / Float(O) }
+            return 1
         }
 
+        // 無音判定（高速のみ）：Demucs のボーカルで判断
+        var vocalPeak: Float = 0
+        for channel in [left, right] {
+            var m: Float = 0
+            vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
+            vocalPeak = max(vocalPeak, m)
+        }
+        let silence = vocalPeak * powf(10, Self.silenceDB / 20)
+
+        var acc = [[Float]](repeating: [Float](repeating: 0, count: padded), count: 2)
+        var weightSum = [Float](repeating: 0, count: padded)
         var segment = [[Float]](repeating: [Float](repeating: 0, count: C), count: 2)
         for index in 0..<chunkCount {
             try Task.checkCancellation()
-            let start = index * S - padFront        // 元の音の中での位置
+            let base = index * S
+            let start = base - padFront              // 元の音の中での位置
+            var w = ramp
+            if quality == .fast {
+                if index == 0 { for i in 0..<O { w[i] = 1 } }
+                if index == chunkCount - 1 { for i in (C - O)..<C { w[i] = 1 } }
+            }
+
+            // 高速：この区切りにボーカルがほぼ無ければ計算しない（メインもハモリも無音）
+            if quality == .fast {
+                var loud: Float = 0
+                let lo = max(0, start), hi = min(length, start + C)
+                if lo < hi {
+                    for channel in [left, right] {
+                        var m: Float = 0
+                        channel.withUnsafeBufferPointer { vDSP_maxmgv($0.baseAddress! + lo, 1, &m, vDSP_Length(hi - lo)) }
+                        loud = max(loud, m)
+                    }
+                }
+                if loud < silence {
+                    weightSum.withUnsafeMutableBufferPointer { ws in
+                        vDSP_vadd(w, 1, ws.baseAddress! + base, 1, ws.baseAddress! + base, 1, vDSP_Length(C))
+                    }
+                    progress(Double(index + 1) / Double(chunkCount))
+                    continue
+                }
+            }
+
             for c in 0..<2 {
-                let source = c == 0 ? left : right
+                let source = c == 0 ? mixL : mixR
                 for i in 0..<C {
                     let j = start + i
                     segment[c][i] = (j >= 0 && j < length) ? source[j] : 0
                 }
             }
             let out = try separateChunk(segment)
-            let base = index * S
             for c in 0..<2 {
                 acc[c].withUnsafeMutableBufferPointer { a in
-                    vDSP_vma(out[c], 1, fadeWindow, 1, a.baseAddress! + base, 1, a.baseAddress! + base, 1, vDSP_Length(C))
+                    vDSP_vma(out[c], 1, w, 1, a.baseAddress! + base, 1, a.baseAddress! + base, 1, vDSP_Length(C))
                 }
             }
-            weightSum.withUnsafeMutableBufferPointer { w in
-                vDSP_vadd(fadeWindow, 1, w.baseAddress! + base, 1, w.baseAddress! + base, 1, vDSP_Length(C))
+            weightSum.withUnsafeMutableBufferPointer { ws in
+                vDSP_vadd(w, 1, ws.baseAddress! + base, 1, ws.baseAddress! + base, 1, vDSP_Length(C))
             }
             Memory.clearCache()
             progress(Double(index + 1) / Double(chunkCount))
         }
 
-        var backL = [Float](repeating: 0, count: length), backR = backL
+        // モデルの出力 = メイン。ハモリ = ボーカル − メイン（伴奏は含まない）
+        var leadL = [Float](repeating: 0, count: length), leadR = leadL
         for i in 0..<length {
             let w = max(weightSum[i + padFront], 1e-6)
-            backL[i] = acc[0][i + padFront] / w
-            backR[i] = acc[1][i + padFront] / w
-            left[i] -= backL[i]
-            right[i] -= backR[i]
+            leadL[i] = acc[0][i + padFront] / w
+            leadR[i] = acc[1][i + padFront] / w
+            left[i] -= leadL[i]
+            right[i] -= leadR[i]
         }
-        try StemIO.writeStereo(left: left, right: right, to: leadURL)
-        try StemIO.writeStereo(left: backL, right: backR, to: backingURL)
+        try StemIO.writeStereo(left: leadL, right: leadR, to: leadURL)
+        try StemIO.writeStereo(left: left, right: right, to: backingURL)
     }
 
     // MARK: - 1区切り（STFT → モデル → 逆 STFT）
@@ -233,9 +285,27 @@ final class KaraokeRoformer: @unchecked Sendable {
         let b = x.dim(0), n = x.dim(1)
         let h = rms(x, w(q + "_ng"))
         let qkv = matmul(h, w(q + "_qkv")).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
-        let queries = rope(qkv[0], c, s), keys = rope(qkv[1], c, s), values = qkv[2]
-        let scores = matmul(queries, keys.transposed(0, 1, 3, 2)) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
-        var out = matmul(softmax(scores, axis: -1), values)                       // [b, H, n, 64]
+        let queries = rope(qkv[0], c, s) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
+        let keys = rope(qkv[1], c, s), values = qkv[2]
+        // 時間×時間の表を一度に作らず、キーを区切って softmax を逐次更新する（結果は通常の計算と同じ）
+        var running = full([b, Self.heads, n, 1], values: MLXArray(-Float.infinity))
+        var denominator = zeros([b, Self.heads, n, 1])
+        var numerator = zeros([b, Self.heads, n, Self.dimHead])
+        var start = 0
+        while start < n {
+            let end = min(start + Self.attentionBlock, n)
+            let k = keys[0..., 0..., start ..< end]
+            let v = values[0..., 0..., start ..< end]
+            let scores = matmul(queries, k.transposed(0, 1, 3, 2))
+            let newMax = maximum(running, scores.max(axis: -1, keepDims: true))
+            let p = exp(scores - newMax)
+            let correction = exp(running - newMax)
+            denominator = denominator * correction + p.sum(axis: -1, keepDims: true)
+            numerator = numerator * correction + matmul(p, v)
+            running = newMax
+            start = end
+        }
+        var out = numerator / denominator                                          // [b, H, n, 64]
         let gates = sigmoid(matmul(h, w(q + "_gw")) + w(q + "_gb"))                // [b, n, H]
         out = out * gates.transposed(0, 2, 1).expandedDimensions(axis: -1)
         let y = matmul(out.transposed(0, 2, 1, 3).reshaped([b, n, Self.heads * Self.dimHead]), w(q + "_out")) + x
@@ -263,16 +333,8 @@ final class KaraokeRoformer: @unchecked Sendable {
         let (freqCos, freqSin) = rotaryTables(bands.count)
         for i in 0..<Self.depth {
             let byBand = h.transposed(1, 0, 2)                                      // [62, T, 256]
-            var groups: [MLXArray] = []
-            var start = 0
-            while start < bands.count {
-                let end = min(start + Self.timeGroup, bands.count)
-                let part = block(byBand[start ..< end], "L\(i)_0", timeCos, timeSin)
-                eval(part)
-                groups.append(part)
-                start = end
-            }
-            h = concatenated(groups, axis: 0).transposed(1, 0, 2)                  // [T, 62, 256]
+            h = block(byBand, "L\(i)_0", timeCos, timeSin).transposed(1, 0, 2)     // [T, 62, 256]
+            eval(h)
             h = block(h, "L\(i)_1", freqCos, freqSin)
             eval(h)
         }

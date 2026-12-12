@@ -25,7 +25,7 @@ final class SeparationController: ObservableObject {
     /// 分離済みの全パート（音源ごと）。パート構成の変更や伴奏分離は再分離せずにここから作る
     private var raw: (sourceID: UUID, files: [String: URL])?
     /// メイン・ハモリに分けたボーカル（音源ごと）
-    private var vocalSplit: (sourceID: UUID, lead: URL, backing: URL)?
+    private var vocalSplit: (sourceID: UUID, quality: HarmonyQuality, lead: URL, backing: URL)?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
 
@@ -55,6 +55,7 @@ final class SeparationController: ObservableObject {
     }
 
     func run(mode: SeparationMode, parts: Set<String>, source: AudioSource, key: MusicalKey? = nil,
+             quality: HarmonyQuality = .fast,
              onError: @escaping (String) -> Void) {
         guard !phase.isRunning else { return }
         runningMode = mode
@@ -63,7 +64,7 @@ final class SeparationController: ObservableObject {
                 var files = try await rawStems(for: source)
                 var harmony: HarmonyResult?
                 if mode == .harmony {
-                    let split = try await splitVocals(files: files, source: source)
+                    let split = try await splitVocals(files: files, source: source, quality: quality)
                     files["vocals"] = nil
                     files["lead"] = split.lead
                     files["backing"] = split.backing
@@ -107,9 +108,14 @@ final class SeparationController: ObservableObject {
 
     // MARK: - メイン／ハモリ
 
-    private func splitVocals(files: [String: URL], source: AudioSource) async throws -> (lead: URL, backing: URL) {
-        if let vocalSplit, vocalSplit.sourceID == source.id { return (vocalSplit.lead, vocalSplit.backing) }
+    private func splitVocals(files: [String: URL], source: AudioSource,
+                             quality: HarmonyQuality) async throws -> (lead: URL, backing: URL) {
+        // 同じ曲・同じ処理方法なら分離し直さない
+        if let vocalSplit, vocalSplit.sourceID == source.id, vocalSplit.quality == quality {
+            return (vocalSplit.lead, vocalSplit.backing)
+        }
         guard let vocals = files["vocals"] else { throw RenderError.failed }
+        let mix = source.url
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
         #else
@@ -132,14 +138,15 @@ final class SeparationController: ObservableObject {
         let lead = directory.appendingPathComponent("lead").appendingPathExtension("wav")
         let backing = directory.appendingPathComponent("backing").appendingPathExtension("wav")
         try await Task.detached(priority: .userInitiated) { [weak self] in
-            try await model.separate(vocals: vocals, lead: lead, backing: backing) { fraction in
+            try await model.separate(mix: mix, vocals: vocals, lead: lead, backing: backing,
+                                     quality: quality) { fraction in
                 Task { @MainActor in
                     guard let self, case .splittingVocals = self.phase else { return }
                     self.phase = .splittingVocals(fraction)
                 }
             }
         }.value
-        vocalSplit = (source.id, lead, backing)
+        vocalSplit = (source.id, quality, lead, backing)
         return (lead, backing)
         #endif
     }

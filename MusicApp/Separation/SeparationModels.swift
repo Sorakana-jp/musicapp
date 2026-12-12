@@ -32,6 +32,18 @@ struct SeparationOutput {
     var harmony: HarmonyResult? = nil
 }
 
+/// ハモリ分離の処理方法
+enum HarmonyQuality: String, CaseIterable, Identifiable, Hashable {
+    case fast, accurate
+    var id: String { rawValue }
+    var title: String { self == .fast ? "高速" : "高精度" }
+    var detail: String {
+        self == .fast
+            ? "区切りの重ねを1秒にして計算を約半分に。無音の区間は計算しません"
+            : "区切りを半分ずつ重ねて2回計算し平均します。時間は約2倍かかります"
+    }
+}
+
 enum SeparationPhase: Equatable {
     case idle
     case downloading(Double)
