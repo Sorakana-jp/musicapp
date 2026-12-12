@@ -227,9 +227,13 @@ final class SeparationController: ObservableObject {
         // MLX が再利用のため溜め込む GPU バッファを小さくし、アプリ上限（6GB 機で約2GB）に収める
         Memory.cacheLimit = 64 * 1024 * 1024
         // メモリ見積もりの基準を「このアプリがあと使える量」にする（足りなければ強制終了ではなくエラー）
+        // ハモリ分離で読み込み直すときは空きが一時的に少なく見えるため、最初に測った値を使い回す
         var options = SeparationOptions()
-        let available = Int(os_proc_available_memory())
-        if available > 0 { options.memoryBudgetBytes = Int(Double(available) * 0.8) }
+        if Self.memoryBudget == nil {
+            let available = Int(os_proc_available_memory())
+            if available > 0 { Self.memoryBudget = Int(Double(available) * 0.8) }
+        }
+        if let budget = Self.memoryBudget { options.memoryBudgetBytes = budget }
         do {
             let loaded = try await Separator.load(model: .htdemucs6s, options: options) { [weak self] progress in
                 let fraction = progress.fractionCompleted
