@@ -30,7 +30,12 @@ struct SeparationView: View {
             }
         }
         .navigationTitle(mode.title)
-        .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
+        .safeAreaInset(edge: .bottom) {
+            // 分離が終わるまでは再生バーを隠す
+            if output != nil && !separation.isRunning(mode) {
+                PlayerBar(player: player)
+            }
+        }
         .task {
             if let output { parts = output.parts }
             loadPlayer()
@@ -103,7 +108,7 @@ struct SeparationView: View {
     // MARK: - ミキサー
 
     private func mixerSection(_ output: SeparationOutput) -> some View {
-        Section("パート") {
+        Section("ミキサー") {
             ForEach(Array(output.tracks.enumerated()), id: \.element.id) { index, track in
                 // 1パート1行：アイコン（長押しで共有）／音量／S・M
                 HStack(spacing: 10) {

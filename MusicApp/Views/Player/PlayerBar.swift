@@ -18,14 +18,14 @@ struct PlayerBar: View {
                     scrubTime = nil
                 }
             }
-            .tint(.white)
+            .tint(.primary)
             HStack {
                 Text(TimeFormat.string(scrubTime ?? player.currentTime))
                 Spacer()
                 Text(TimeFormat.string(player.duration))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(.secondary)
 
             HStack(spacing: 28) {
                 Button { player.seek(to: 0) } label: { Image(systemName: "backward.end.fill") }
@@ -37,7 +37,7 @@ struct PlayerBar: View {
                 Button { player.skip(5) } label: { Image(systemName: "goforward.5") }
                 // タップでオン/オフ、長押しで設定
                 Image(systemName: player.metronomeOn ? "metronome.fill" : "metronome")
-                    .foregroundStyle(player.metronomeOn ? Color.white : Color.white.opacity(0.4))
+                    .foregroundStyle(player.metronomeOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { showMetronome = true }
@@ -63,13 +63,12 @@ struct PlayerBar: View {
                     }
             }
             .font(.title2)
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .buttonStyle(.plain)
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
-        .background(Color.black.ignoresSafeArea(edges: .bottom))
-        .environment(\.colorScheme, .dark)
+        .background(.regularMaterial)
         .opacity(player.isLoaded ? 1 : 0.5)
         .disabled(!player.isLoaded)
     }
