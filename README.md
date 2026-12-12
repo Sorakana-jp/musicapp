@@ -47,4 +47,4 @@ builder ios share                          # MobAI で確認
 |---|---|---|
 | `Resources/drone-v2.safetensors` | キー推定 | lvndry/drone（MIT） |
 | `Resources/swiftf0.safetensors` | ボーカルの音高推定 | lars76/swift-f0（MIT）の ONNX から重みを書き出したもの |
-| `Resources/kara2.safetensors` | メイン／ハモリ分離 | UVR MDX-Net KARA 2（MIT）の ONNX から重みを書き出したもの |
+| `Resources/karaoke_roformer.safetensors` | メイン／ハモリ分離 | anvuew/karaoke_bs_roformer（GPL-3.0・個人利用）のチェックポイントから重みを fp16 で書き出したもの |

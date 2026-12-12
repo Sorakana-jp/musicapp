@@ -26,7 +26,6 @@ final class SeparationController: ObservableObject {
     private var raw: (sourceID: UUID, files: [String: URL])?
     /// メイン・ハモリに分けたボーカル（音源ごと）
     private var vocalSplit: (sourceID: UUID, lead: URL, backing: URL)?
-    private var kara2: Kara2?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
 
@@ -115,16 +114,14 @@ final class SeparationController: ObservableObject {
         throw SeparationError.simulator
         #else
         phase = .splittingVocals(0)
-        let model: Kara2
-        if let kara2 {
-            model = kara2
-        } else {
-            do {
-                model = try await Task.detached(priority: .userInitiated) { try Kara2.load() }.value
-            } catch {
-                throw SeparationError.loadFailed(error.localizedDescription)
-            }
-            kara2 = model
+        // iPhone のメモリ上限に収めるため、楽器分離のモデルを解放してから読み込む（使い終わったら手放す）
+        separator = nil
+        Memory.clearCache()
+        let model: KaraokeRoformer
+        do {
+            model = try await Task.detached(priority: .userInitiated) { try KaraokeRoformer.load() }.value
+        } catch {
+            throw SeparationError.loadFailed(error.localizedDescription)
         }
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
