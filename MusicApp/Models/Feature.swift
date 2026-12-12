@@ -21,7 +21,7 @@ enum AppTab: Hashable {
 
     var features: [Feature] {
         switch self {
-        case .separation: [.stems, .karaoke, .midi]
+        case .separation: [.stems, .karaoke, .harmony, .midi]
         case .practice: [.metronome, .silenceCut]
         case .analysis: [.keyBPM, .vocalRange]
         }
@@ -29,7 +29,7 @@ enum AppTab: Hashable {
 }
 
 enum Feature: String, Identifiable, Hashable {
-    case stems, karaoke, midi, metronome, silenceCut, keyBPM, vocalRange
+    case stems, karaoke, harmony, midi, metronome, silenceCut, keyBPM, vocalRange
 
     var id: String { rawValue }
 
@@ -37,6 +37,7 @@ enum Feature: String, Identifiable, Hashable {
         switch self {
         case .stems: "楽器分離"
         case .karaoke: "伴奏分離"
+        case .harmony: "ハモリ分離"
         case .midi: "Audio to MIDI"
         case .metronome: "メトロノーム"
         case .silenceCut: "カウント挿入"
@@ -49,6 +50,7 @@ enum Feature: String, Identifiable, Hashable {
         switch self {
         case .stems: "Vocal / Piano / Guitar / Bass / Drums / Other"
         case .karaoke: "Vocal / Instrumental"
+        case .harmony: "Main / Harmony ＋ 楽器・ハモリの種類"
         case .midi: "楽器ごとのMIDI・楽譜"
         case .metronome: "曲にクリックを重ねる"
         case .silenceCut: "冒頭の無音を消してカウントを入れる"
@@ -61,6 +63,7 @@ enum Feature: String, Identifiable, Hashable {
         switch self {
         case .stems: "square.stack.3d.up"
         case .karaoke: "music.mic"
+        case .harmony: "person.2.wave.2"
         case .midi: "pianokeys"
         case .metronome: "metronome"
         case .silenceCut: "scissors"
@@ -73,7 +76,7 @@ enum Feature: String, Identifiable, Hashable {
     var plannedMilestone: String? {
         switch self {
         case .midi: "M8"
-        case .stems, .karaoke, .metronome, .silenceCut, .keyBPM, .vocalRange: nil
+        case .stems, .karaoke, .harmony, .metronome, .silenceCut, .keyBPM, .vocalRange: nil
         }
     }
 }

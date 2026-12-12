@@ -38,6 +38,7 @@ struct FeatureHomeView: View {
             switch feature {
             case .stems: SeparationView(source: source, mode: .stems, separation: model.separation)
             case .karaoke: SeparationView(source: source, mode: .karaoke, separation: model.separation)
+            case .harmony: SeparationView(source: source, mode: .harmony, separation: model.separation)
             case .metronome: MetronomeView(source: source)
             case .silenceCut: SilenceCutView(source: source)
             case .keyBPM: KeyBPMView(source: source)

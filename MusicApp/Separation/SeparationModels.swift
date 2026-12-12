@@ -1,14 +1,18 @@
 import Foundation
 
 enum SeparationMode: String, Hashable {
-    case stems, karaoke
+    case stems, karaoke, harmony
 
     var title: String {
         switch self {
         case .stems: "楽器分離"
         case .karaoke: "伴奏分離"
+        case .harmony: "ハモリ分離"
         }
     }
+
+    /// パートを選んで分離するモード
+    var selectsParts: Bool { self != .karaoke }
 }
 
 struct StemTrack: Identifiable, Hashable {
@@ -24,6 +28,8 @@ struct SeparationOutput {
     /// 分離したパート（選ばなかったパートは Other にまとめる）
     let parts: Set<String>
     let tracks: [StemTrack]
+    /// ハモリ分離のときのハモリの種類
+    var harmony: HarmonyResult? = nil
 }
 
 enum SeparationPhase: Equatable {
@@ -31,6 +37,8 @@ enum SeparationPhase: Equatable {
     case downloading(Double)
     case loading
     case separating(Double)
+    case splittingVocals(Double)
+    case analyzingHarmony
     case writing
 
     var isRunning: Bool { self != .idle }
@@ -41,13 +49,15 @@ enum SeparationPhase: Equatable {
         case .downloading(let f): String(format: "モデルをダウンロード中… %.0f%%", f * 100)
         case .loading: "モデルを準備中…"
         case .separating(let f): String(format: "分離中… %.0f%%", f * 100)
+        case .splittingVocals(let f): String(format: "メインとハモリを分離中… %.0f%%", f * 100)
+        case .analyzingHarmony: "ハモリの種類を判定中…"
         case .writing: "保存中…"
         }
     }
 
     var fraction: Double? {
         switch self {
-        case .downloading(let f), .separating(let f): f
+        case .downloading(let f), .separating(let f), .splittingVocals(let f): f
         default: nil
         }
     }

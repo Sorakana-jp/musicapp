@@ -8,7 +8,7 @@ struct SeparationView: View {
     @ObservedObject var separation: SeparationController
     @StateObject private var player = PlayerEngine()
 
-    @State private var parts: Set<String> = Set(SeparationController.selectableParts)
+    @State private var parts: Set<String> = []
     @State private var volumes: [Float] = []
     @State private var muted: Set<Int> = []
     @State private var soloed: Set<Int> = []
@@ -21,11 +21,12 @@ struct SeparationView: View {
     var body: some View {
         Form {
             if let output, !separation.isRunning(mode) {
+                if mode == .harmony { harmonySection(output.harmony) }
                 mixerSection(output)
                 exportSection(output)
             } else {
                 // パート選択は分離前だけ表示し、実行したら隠す
-                if mode == .stems && !separation.isRunning(mode) { partsSection }
+                if mode.selectsParts && !separation.isRunning(mode) { partsSection }
                 runSection
             }
         }
@@ -37,7 +38,9 @@ struct SeparationView: View {
             }
         }
         .task {
-            if let output { parts = output.parts }
+            if let output { parts = output.parts } else if parts.isEmpty {
+                parts = Set(SeparationController.selectable(for: mode))
+            }
             loadPlayer()
             if let analysis = await model.ensureAnalysis() {
                 player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
@@ -54,7 +57,7 @@ struct SeparationView: View {
 
     private var partsSection: some View {
         Section {
-            ForEach(SeparationController.selectableParts, id: \.self) { key in
+            ForEach(SeparationController.selectable(for: mode), id: \.self) { key in
                 let info = StemIO.info(for: key)
                 Toggle(isOn: Binding(
                     get: { parts.contains(key) },
@@ -88,12 +91,12 @@ struct SeparationView: View {
                 Button {
                     start()
                 } label: {
-                    Label("\(mode.title)を実行", systemImage: mode == .stems ? "square.stack.3d.up" : "music.mic")
+                    Label("\(mode.title)を実行", systemImage: icon)
                 }
-                .disabled(separation.phase.isRunning || (mode == .stems && parts.isEmpty))
+                .disabled(separation.phase.isRunning || (mode.selectsParts && parts.isEmpty))
             }
         } header: {
-            Text(mode == .stems ? "実行" : "Vocal / Instrumental")
+            Text(mode.selectsParts ? "実行" : "Vocal / Instrumental")
         } footer: {
             if separation.phase.isRunning && !separation.isRunning(mode) {
                 Text("別の分離を実行中です")
@@ -102,6 +105,43 @@ struct SeparationView: View {
             } else {
                 Text("処理はすべてiPhone内で行います")
             }
+        }
+    }
+
+    private var icon: String {
+        switch mode {
+        case .stems: "square.stack.3d.up"
+        case .karaoke: "music.mic"
+        case .harmony: "person.2.wave.2"
+        }
+    }
+
+    // MARK: - ハモリの種類
+
+    private func harmonySection(_ result: HarmonyResult?) -> some View {
+        Section {
+            if let result, !result.intervals.isEmpty {
+                ForEach(result.intervals) { interval in
+                    HStack {
+                        Text(interval.name).font(.body.weight(.semibold))
+                        Spacer()
+                        Text("\(interval.percent)%")
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if result.multiVoicePercent >= 20 {
+                    Label("2声以上のハモリが \(result.multiVoicePercent)% の部分で重なっています", systemImage: "person.3")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("ハモリの種類を判定できませんでした").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("ハモリの種類")
+        } footer: {
+            Text("ハモリが鳴っている時間のうち、その音程で鳴っていた割合です。2声以上が重なると合計は100%を超えます。ユニゾン（同じ高さ）は判定しません")
         }
     }
 
@@ -175,7 +215,12 @@ struct SeparationView: View {
     // MARK: - Helpers
 
     private func start() {
-        separation.run(mode: mode, parts: parts, source: source) { model.errorMessage = $0 }
+        let mode = self.mode, parts = self.parts, source = self.source
+        Task {
+            // ハモリの種類はキーに沿って判定するので、先にキーを推定しておく
+            let key = mode == .harmony ? await model.ensureAnalysis()?.key : nil
+            separation.run(mode: mode, parts: parts, source: source, key: key) { model.errorMessage = $0 }
+        }
     }
 
     private func toggle(_ set: inout Set<Int>, _ index: Int) {
@@ -227,7 +272,7 @@ struct SeparationView: View {
         let urls = output.tracks.map(\.url)
         let g = gains()
         let format = mixFormat
-        let url = FileStore.exportURL(base: source.name, suffix: mode == .stems ? "mix" : "karaoke_mix",
+        let url = FileStore.exportURL(base: source.name, suffix: mode == .karaoke ? "karaoke_mix" : "\(mode.rawValue)_mix",
                                       ext: format.rawValue)
         do {
             try await Task.detached(priority: .userInitiated) {

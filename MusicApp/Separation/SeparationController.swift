@@ -13,11 +13,20 @@ final class SeparationController: ObservableObject {
 
     /// 選択できるパート（並び順どおり）。Other は常に「選ばなかった残り」
     static let selectableParts = ["vocals", "piano", "guitar", "bass", "drums"]
-    private static let partOrder = selectableParts + ["other"]
+    /// ハモリ分離で選べるパート（メイン・ハモリ ＋ 楽器）
+    static let harmonyParts = ["lead", "backing", "piano", "guitar", "bass", "drums"]
+    private static let partOrder = ["lead", "backing"] + selectableParts + ["other"]
+
+    static func selectable(for mode: SeparationMode) -> [String] {
+        mode == .harmony ? harmonyParts : selectableParts
+    }
 
     private var separator: Separator?
     /// 分離済みの全パート（音源ごと）。パート構成の変更や伴奏分離は再分離せずにここから作る
     private var raw: (sourceID: UUID, files: [String: URL])?
+    /// メイン・ハモリに分けたボーカル（音源ごと）
+    private var vocalSplit: (sourceID: UUID, lead: URL, backing: URL)?
+    private var kara2: Kara2?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
 
@@ -36,6 +45,7 @@ final class SeparationController: ObservableObject {
         cancel()
         outputs = [:]
         raw = nil
+        vocalSplit = nil
     }
 
     func cancel() {
@@ -45,20 +55,35 @@ final class SeparationController: ObservableObject {
         phase = .idle
     }
 
-    func run(mode: SeparationMode, parts: Set<String>, source: AudioSource,
+    func run(mode: SeparationMode, parts: Set<String>, source: AudioSource, key: MusicalKey? = nil,
              onError: @escaping (String) -> Void) {
         guard !phase.isRunning else { return }
         runningMode = mode
         task = Task {
             do {
-                let files = try await rawStems(for: source)
+                var files = try await rawStems(for: source)
+                var harmony: HarmonyResult?
+                if mode == .harmony {
+                    let split = try await splitVocals(files: files, source: source)
+                    files["vocals"] = nil
+                    files["lead"] = split.lead
+                    files["backing"] = split.backing
+                    if let key {
+                        phase = .analyzingHarmony
+                        harmony = try? await Task.detached(priority: .userInitiated) {
+                            try HarmonyAnalyzer.analyze(lead: split.lead, backing: split.backing, key: key)
+                        }.value
+                    }
+                }
                 try Task.checkCancellation()
                 phase = .writing
+                let finalFiles = files
                 let tracks = try await Task.detached(priority: .userInitiated) {
-                    try Self.makeTracks(raw: files, mode: mode, parts: parts)
+                    try Self.makeTracks(raw: finalFiles, mode: mode, parts: parts)
                 }.value
                 if !Task.isCancelled {
-                    outputs[mode] = SeparationOutput(sourceID: source.id, mode: mode, parts: parts, tracks: tracks)
+                    outputs[mode] = SeparationOutput(sourceID: source.id, mode: mode, parts: parts,
+                                                     tracks: tracks, harmony: harmony)
                 }
             } catch is CancellationError {
             } catch {
@@ -79,6 +104,47 @@ final class SeparationController: ObservableObject {
         let files = try await rawStems(for: source)
         guard let url = files["vocals"] else { throw RenderError.failed }
         return url
+    }
+
+    // MARK: - メイン／ハモリ
+
+    private func splitVocals(files: [String: URL], source: AudioSource) async throws -> (lead: URL, backing: URL) {
+        if let vocalSplit, vocalSplit.sourceID == source.id { return (vocalSplit.lead, vocalSplit.backing) }
+        guard let vocals = files["vocals"] else { throw RenderError.failed }
+        #if targetEnvironment(simulator)
+        throw SeparationError.simulator
+        #else
+        phase = .splittingVocals(0)
+        let model: Kara2
+        if let kara2 {
+            model = kara2
+        } else {
+            do {
+                model = try await Task.detached(priority: .userInitiated) { try Kara2.load() }.value
+            } catch {
+                throw SeparationError.loadFailed(error.localizedDescription)
+            }
+            kara2 = model
+        }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            Memory.clearCache()
+        }
+        let directory = FileStore.newStemDirectory()
+        let lead = directory.appendingPathComponent("lead").appendingPathExtension("wav")
+        let backing = directory.appendingPathComponent("backing").appendingPathExtension("wav")
+        try await Task.detached(priority: .userInitiated) { [weak self] in
+            try await model.separate(vocals: vocals, lead: lead, backing: backing) { fraction in
+                Task { @MainActor in
+                    guard let self, case .splittingVocals = self.phase else { return }
+                    self.phase = .splittingVocals(fraction)
+                }
+            }
+        }.value
+        vocalSplit = (source.id, lead, backing)
+        return (lead, backing)
+        #endif
     }
 
     // MARK: - 分離
@@ -168,7 +234,7 @@ final class SeparationController: ObservableObject {
         var rest: [URL] = []
         for key in keys {
             guard let url = raw[key] else { continue }
-            if key != "other" && keep.contains(key) {
+            if key != "other" && (keep.contains(key) || (mode == .karaoke && key == "vocals")) {
                 let info = StemIO.info(for: key)
                 tracks.append(StemTrack(name: info.name, icon: info.icon, url: url))
             } else {

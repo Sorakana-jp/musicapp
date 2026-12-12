@@ -50,6 +50,8 @@ enum StemIO {
     static func info(for kind: String) -> (name: String, icon: String, order: Int) {
         switch kind.lowercased() {
         case "vocals", "vocal": ("Vocal", "music.mic", 0)
+        case "lead": ("Main", "music.mic", 0)
+        case "backing": ("Harmony", "person.2.wave.2", 0)
         case "piano": ("Piano", "pianokeys", 1)
         case "guitar": ("Guitar", "guitars.fill", 2)
         case "bass": ("Bass", "guitars", 3)
