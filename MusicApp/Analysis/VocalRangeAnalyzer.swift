@@ -96,13 +96,23 @@ enum VocalRangeAnalyzer {
         return cleaned
     }
 
-    /// 区間のうち、後半の中央値から 0.5 半音以内にある部分（伸ばしている部分）の中央値
-    /// しゃくり（下から当てる）や語尾のフォールで区間全体の中央値が下に引っ張られるのを防ぐ
+    /// 区間のうち「一番長くとどまっていた高さ」から 0.5 半音以内の部分（伸ばしている部分）の中央値
+    /// しゃくり・語尾のフォール（下）にも、語尾のしゃくり上げ・裏返り（上）にも引っ張られない
     private static func plateauPitch(_ run: [Int], _ frames: [Double?]) -> Double {
         let values = run.compactMap { frames[$0] }
         guard values.count >= 4 else { return medianPitch(run, frames) }
-        let secondHalf = Array(values[(values.count / 2)...]).sorted()
-        let reference = secondHalf[secondHalf.count / 2]
+        // 並べ替えて、幅 1 半音の窓に一番多くのフレームが入る位置を探す
+        let sorted = values.sorted()
+        var bestCount = 0, bestCenter = sorted[sorted.count / 2]
+        var lo = 0
+        for hi in sorted.indices {
+            while sorted[hi] - sorted[lo] >= 1 { lo += 1 }
+            if hi - lo + 1 > bestCount {
+                bestCount = hi - lo + 1
+                bestCenter = sorted[(lo + hi) / 2]
+            }
+        }
+        let reference = bestCenter
         let near = values.indices.filter { abs(values[$0] - reference) < 0.5 }
         guard let first = near.first, let last = near.last, near.count >= 4 else { return medianPitch(run, frames) }
         let core = values[first...last].sorted()
