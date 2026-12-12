@@ -5,9 +5,11 @@ enum YouTubeImportError: LocalizedError {
     case invalidURL
     case noAudioFormat
     case downloadFailed(String)
+    case extractFailed(String)
 
     var errorDescription: String? {
         switch self {
+        case .extractFailed(let message): "動画の情報を取得できませんでした: \(message)"
         case .invalidURL: "URLが正しくありません"
         case .noAudioFormat: "読み込める音声が見つかりませんでした"
         case .downloadFailed(let message): "ダウンロードに失敗しました: \(message)"
@@ -42,7 +44,17 @@ enum YouTubeImporter {
         await Task.yield()   // 表示を更新してから重い処理に入る
         let ydl = youtubeDL ?? YoutubeDL()
         youtubeDL = ydl
-        let (_, info) = try await ydl.extractInfo(url: url)
+        let info: Info
+        do {
+            (_, info) = try await ydl.extractInfo(url: url)
+        } catch {
+            // PythonError は localizedDescription では中身が出ないため、Python 側の例外の全文を表示する
+            let detail = String(describing: error)
+            // 一度失敗した yt-dlp は次回取り直す（古い・壊れた版のままにしない）
+            try? FileManager.default.removeItem(at: YoutubeDL.pythonModuleURL)
+            youtubeDL = nil
+            throw YouTubeImportError.extractFailed(detail)
+        }
 
         guard let format = bestAudioFormat(info.formats), let request = format.urlRequest else {
             throw YouTubeImportError.noAudioFormat

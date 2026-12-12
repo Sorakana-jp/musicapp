@@ -72,8 +72,10 @@ final class AppModel: ObservableObject {
             separation.reset()
             vocalRange = nil
             source = AudioSource(name: name, url: url, duration: duration)
-        } catch {
+        } catch let error as YouTubeImportError {
             errorMessage = error.localizedDescription
+        } catch {
+            errorMessage = "\(error.localizedDescription)\n\(String(describing: error))"
         }
     }
 

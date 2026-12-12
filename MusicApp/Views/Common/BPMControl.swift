@@ -12,19 +12,25 @@ struct BPMControl: View {
     let title: String
     @Binding var value: Double
     var range: ClosedRange<Int> = 30...300
+    /// ポップアップ用（タイトルを出さず小さめ）
+    var compact = false
     @State private var showInput = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(title)
-            Spacer()
+        HStack(spacing: compact ? 6 : 10) {
+            if !compact {
+                Text(title)
+                Spacer()
+            }
             Button { step(-1) } label: { Image(systemName: "minus") }
                 .buttonStyle(.bordered)
                 .disabled(value <= Double(range.lowerBound))
             Button { showInput = true } label: {
                 Text(BPMFormat.string(value))
-                    .font(.title3.monospacedDigit().weight(.semibold))
-                    .frame(minWidth: 64)
+                    .font((compact ? Font.body : .title3).monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: compact ? 56 : 64)
             }
             .buttonStyle(.bordered)
             .tint(.accentColor)

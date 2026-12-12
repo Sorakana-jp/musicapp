@@ -47,10 +47,12 @@ struct PlayerBar: View {
                     .accessibilityHint("タップでオン/オフ、長押しで設定")
                     .accessibilityAddTraits(.isButton)
                     .popover(isPresented: $showMetronome) {
-                        MetronomeControls(player: player)
+                        MetronomeControls(player: player, compact: true)
                             .environmentObject(model)
-                            .padding(16)
-                            .frame(width: 300)
+                            .dynamicTypeSize(...DynamicTypeSize.large)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .frame(width: 330)
                             .presentationCompactAdaptation(.popover)
                     }
             }

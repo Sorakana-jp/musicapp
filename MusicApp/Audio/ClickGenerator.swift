@@ -5,6 +5,8 @@ struct ClickSchedule: Equatable {
     var bpm: Double
     var offset: Double
     var beatsPerBar: Int
+    /// アクセント（ピーン）を何拍目に置くか（0 = 曲の最初の音）
+    var accentShift: Int = 0
 }
 
 enum ClickGenerator {
@@ -46,7 +48,7 @@ enum ClickGenerator {
             let t = schedule.offset + Double(k) * interval
             if t >= end { break }
             if t >= 0 && t >= start {
-                let buffer = isAccent(k, beatsPerBar: schedule.beatsPerBar) ? accent : normal
+                let buffer = isAccent(k - schedule.accentShift, beatsPerBar: schedule.beatsPerBar) ? accent : normal
                 let when = AVAudioTime(sampleTime: AVAudioFramePosition((t - start) * sampleRate), atRate: sampleRate)
                 node.scheduleBuffer(buffer, at: when, options: [], completionHandler: nil)
             }

@@ -7,6 +7,8 @@ struct MetronomeConfig: Equatable {
     var bpm: Double = 120
     var beatsPerBar = 4
     var baseOffset: Double = 0
+    /// アクセントの位置（0〜beatsPerBar-1 拍ずらす）
+    var accentShift = 0
 
     var beatInterval: Double { 60 / max(bpm, 1) }
 }
@@ -167,7 +169,8 @@ final class PlayerEngine: ObservableObject {
     private func applyMetronome() {
         setClickSchedule(ClickSchedule(bpm: metronome.bpm,
                                        offset: metronome.baseOffset,
-                                       beatsPerBar: metronome.beatsPerBar))
+                                       beatsPerBar: metronome.beatsPerBar,
+                                       accentShift: metronome.accentShift))
     }
 
     private func setClickSchedule(_ schedule: ClickSchedule?) {
