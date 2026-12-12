@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var analysis: AnalysisResult?
     @Published private(set) var isAnalyzing = false
     @Published var errorMessage: String?
+    @Published private(set) var vocalRange: VocalRangeResult?
 
     let separation = SeparationController()
 
@@ -42,11 +43,14 @@ final class AppModel: ObservableObject {
             analysis = nil
             isAnalyzing = false
             separation.reset()
+            vocalRange = nil
             source = AudioSource(name: name, url: url, duration: duration)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+
+    func setVocalRange(_ result: VocalRangeResult?) { vocalRange = result }
 
     /// キー・BPM 推定（結果はキャッシュし、複数画面から同時に呼ばれても1回だけ実行）
     func ensureAnalysis() async -> AnalysisResult? {

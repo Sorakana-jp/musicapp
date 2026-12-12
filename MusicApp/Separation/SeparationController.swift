@@ -72,6 +72,15 @@ final class SeparationController: ObservableObject {
         }
     }
 
+    /// ボーカル音域推定用：ボーカルだけを取り出す（分離済みなら再分離しない）
+    func vocals(for source: AudioSource) async throws -> URL {
+        guard !phase.isRunning else { throw SeparationError.busy }
+        defer { phase = .idle }
+        let files = try await rawStems(for: source)
+        guard let url = files["vocals"] else { throw RenderError.failed }
+        return url
+    }
+
     // MARK: - 分離
 
     private func rawStems(for source: AudioSource) async throws -> [String: URL] {
@@ -189,6 +198,7 @@ final class SeparationController: ObservableObject {
 enum SeparationError: LocalizedError {
     case simulator
     case loadFailed(String)
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -196,6 +206,8 @@ enum SeparationError: LocalizedError {
             "分離はシミュレータでは動作しません（GPUが必要です）。実機で実行してください"
         case .loadFailed(let reason):
             "分離モデルを読み込めませんでした: \(reason)"
+        case .busy:
+            "別の分離を実行中です。終わってからもう一度お試しください"
         }
     }
 }
