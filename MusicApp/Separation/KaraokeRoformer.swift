@@ -6,7 +6,7 @@ import MLX
 ///
 /// - 入力は「元の曲」（伴奏込み）。モデルの出力は「メインボーカル」
 ///   （伴奏のないボーカルだけを入れると正しく分かれない。実際の曲で確認済み）
-/// - ハモリ = Demucs で取り出したボーカル − メイン
+/// - ハモリ = (元の曲 − メイン) を Demucs にかけて取り出したボーカル（呼び出し側で行う）
 /// - 構成：STFT（n_fft 2048, hop 512, 周期 Hann）→ 62 帯域に分けて 256 次元へ → 時間方向・周波数方向の
 ///   Transformer を交互に 12 段 → 帯域ごとにマスクを推定 → 複素マスクを掛けて逆 STFT
 /// - 重みは元のチェックポイントから fp16 で書き出したもの。この並びの計算が、公開されている ONNX 版と
@@ -65,8 +65,9 @@ final class KaraokeRoformer: @unchecked Sendable {
 
     /// - Parameters:
     ///   - mix: 元の曲（モデルの入力）
-    ///   - vocals: Demucs で取り出したボーカル（ハモリ = ボーカル − メイン の計算に使う）
-    func separate(mix: URL, vocals: URL, lead leadURL: URL, backing backingURL: URL,
+    ///   - vocals: Demucs で取り出したボーカル（高速モードの無音判定だけに使う）
+    ///   - rest: 元の曲 − メイン（伴奏＋ハモリ）の書き出し先
+    func separate(mix: URL, vocals: URL, lead leadURL: URL, rest restURL: URL,
                   quality: HarmonyQuality,
                   progress: @escaping @Sendable (Double) -> Void) async throws {
         let (mixL, mixR) = try StemIO.readStereo(mix)
@@ -156,17 +157,17 @@ final class KaraokeRoformer: @unchecked Sendable {
             progress(Double(index + 1) / Double(chunkCount))
         }
 
-        // モデルの出力 = メイン。ハモリ = ボーカル − メイン（伴奏は含まない）
+        // モデルの出力 = メイン。元の曲 − メイン = 伴奏＋ハモリ（メインはきれいに消える）
         var leadL = [Float](repeating: 0, count: length), leadR = leadL
         for i in 0..<length {
             let w = max(weightSum[i + padFront], 1e-6)
             leadL[i] = acc[0][i + padFront] / w
             leadR[i] = acc[1][i + padFront] / w
-            left[i] -= leadL[i]
-            right[i] -= leadR[i]
+            left[i] = mixL[i] - leadL[i]
+            right[i] = mixR[i] - leadR[i]
         }
         try StemIO.writeStereo(left: leadL, right: leadR, to: leadURL)
-        try StemIO.writeStereo(left: left, right: right, to: backingURL)
+        try StemIO.writeStereo(left: left, right: right, to: restURL)
     }
 
     // MARK: - 1区切り（STFT → モデル → 逆 STFT）
