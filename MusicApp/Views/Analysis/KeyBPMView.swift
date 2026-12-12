@@ -58,7 +58,6 @@ struct KeyBPMView: View {
                         }
                     }
                 }
-                MetronomeSettingsSection(player: player)
             }
         }
         .navigationTitle("キー・BPM")

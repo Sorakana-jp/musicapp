@@ -47,7 +47,7 @@ enum Feature: String, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
-        case .stems: "Vocal / Drums / Bass / Guitar / Piano / Other"
+        case .stems: "Vocal / Piano / Guitar / Bass / Drums / Other"
         case .karaoke: "Vocal / Instrumental"
         case .midi: "楽器ごとのMIDI・楽譜"
         case .metronome: "曲にクリックを重ねる"

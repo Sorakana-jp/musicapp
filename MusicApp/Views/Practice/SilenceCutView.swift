@@ -48,7 +48,6 @@ struct SilenceCutView: View {
                     }
                 }
             }
-            MetronomeSettingsSection(player: player)
         }
         .navigationTitle("無音カット・カウント")
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }

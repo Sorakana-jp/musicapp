@@ -20,14 +20,14 @@ struct SeparationView: View {
 
     var body: some View {
         Form {
-            if mode == .stems { partsSection }
             if let output, !separation.isRunning(mode) {
                 mixerSection(output)
                 exportSection(output)
             } else {
+                // パート選択は分離前だけ表示し、実行したら隠す
+                if mode == .stems && !separation.isRunning(mode) { partsSection }
                 runSection
             }
-            MetronomeSettingsSection(player: player)
         }
         .navigationTitle(mode.title)
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
@@ -58,18 +58,10 @@ struct SeparationView: View {
                     Label(info.name, systemImage: info.icon)
                 }
             }
-            if let output, output.parts != parts {
-                Button {
-                    start()
-                } label: {
-                    Label("この構成で作り直す", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .disabled(parts.isEmpty || separation.phase.isRunning)
-            }
         } header: {
             Text("分離するパート")
         } footer: {
-            Text("選ばなかったパートはOtherにまとめます。分離済みの曲は作り直しても再分離しないのですぐ終わります")
+            Text("選ばなかったパートはOtherにまとめます")
         }
     }
 
@@ -118,11 +110,14 @@ struct SeparationView: View {
                         Label(track.name, systemImage: track.icon)
                             .foregroundStyle(isAudible(index) ? .primary : .secondary)
                         Spacer()
+                        // S と M は同じパートで同時にオンにしない（押した方を優先）
                         ChipButton(title: "S", isOn: soloed.contains(index), color: .yellow) {
                             toggle(&soloed, index)
+                            if soloed.contains(index) { muted.remove(index) }
                         }
                         ChipButton(title: "M", isOn: muted.contains(index), color: .red) {
                             toggle(&muted, index)
+                            if muted.contains(index) { soloed.remove(index) }
                         }
                         ShareLink(item: track.url) { Image(systemName: "square.and.arrow.up") }
                             .frame(width: 30, height: 30)

@@ -34,23 +34,19 @@ struct SourceCard: View {
                 ProgressView("変換中…")
             }
 
-            HStack {
-                Button {
+            HStack(spacing: 10) {
+                IconButton(systemName: "folder", label: "ファイルから読み込む") {
                     showFileImporter = true
-                } label: {
-                    Label("ファイル", systemImage: "folder")
                 }
                 PhotosPicker(selection: $photoItem, matching: .videos) {
-                    Label("カメラロール", systemImage: "photo.on.rectangle")
+                    IconCircle(systemName: "photo.on.rectangle")
                 }
-                Button {} label: {
-                    Label("URL", systemImage: "link")
-                }
-                .disabled(true) // M7
+                .buttonStyle(.borderless)
+                .accessibilityLabel("カメラロールから読み込む")
+                IconButton(systemName: "link", label: "URLから読み込む") {}
+                    .disabled(true) // M7
+                    .opacity(0.35)
             }
-            .buttonStyle(.bordered)
-            .labelStyle(.titleAndIcon)
-            .font(.subheadline)
             .disabled(model.isImporting)
         }
         .padding(.vertical, 4)
@@ -67,5 +63,29 @@ struct SourceCard: View {
                 photoItem = nil
             }
         }
+    }
+}
+
+private struct IconCircle: View {
+    let systemName: String
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.tint)
+            .frame(width: 38, height: 38)
+            .background(Color.accentColor.opacity(0.12), in: Circle())
+    }
+}
+
+private struct IconButton: View {
+    let systemName: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { IconCircle(systemName: systemName) }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(label)
     }
 }
