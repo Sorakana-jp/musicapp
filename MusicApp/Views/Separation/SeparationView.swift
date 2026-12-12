@@ -105,33 +105,40 @@ struct SeparationView: View {
     private func mixerSection(_ output: SeparationOutput) -> some View {
         Section("パート") {
             ForEach(Array(output.tracks.enumerated()), id: \.element.id) { index, track in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Label(track.name, systemImage: track.icon)
-                            .foregroundStyle(isAudible(index) ? .primary : .secondary)
-                        Spacer()
-                        // S と M は同じパートで同時にオンにしない（押した方を優先）
-                        ChipButton(title: "S", isOn: soloed.contains(index), color: .yellow) {
-                            toggle(&soloed, index)
-                            if soloed.contains(index) { muted.remove(index) }
+                // 1パート1行：アイコン（長押しで共有）／音量／S・M
+                HStack(spacing: 10) {
+                    Image(systemName: track.icon)
+                        .font(.body)
+                        .frame(width: 30, height: 30)
+                        .foregroundStyle(isAudible(index) ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            Text(track.name)
+                            ShareLink(item: track.url) {
+                                Label("\(track.name)を共有・保存", systemImage: "square.and.arrow.up")
+                            }
                         }
-                        ChipButton(title: "M", isOn: muted.contains(index), color: .red) {
-                            toggle(&muted, index)
-                            if muted.contains(index) { soloed.remove(index) }
-                        }
-                        ShareLink(item: track.url) { Image(systemName: "square.and.arrow.up") }
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.borderless)
+                        .accessibilityLabel(track.name)
+                        .accessibilityHint("長押しで共有")
                     Slider(value: volumeBinding(index), in: 0...1)
+                    ChipButton(title: "S", isOn: soloed.contains(index), color: .yellow) {
+                        toggle(&soloed, index)
+                        if soloed.contains(index) { muted.remove(index) }
+                    }
+                    ChipButton(title: "M", isOn: muted.contains(index), color: .red) {
+                        toggle(&muted, index)
+                        if muted.contains(index) { soloed.remove(index) }
+                    }
                 }
-                .padding(.vertical, 2)
+                .buttonStyle(.borderless)
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
             }
-            Button("ミキサーをリセット") {
+            Button("ミキサーをリセット", role: .destructive) {
                 volumes = Array(repeating: 1, count: output.tracks.count)
                 muted = []
                 soloed = []
             }
+            .foregroundStyle(.red)
         }
     }
 
@@ -156,7 +163,7 @@ struct SeparationView: View {
         } header: {
             Text("書き出し")
         } footer: {
-            Text("各パートは右の共有ボタンからWAVで保存できます。ミックスは音量・S（ソロ）・M（ミュート）を反映します")
+            Text("各パートはアイコンを長押しするとWAVで保存・共有できます。ミックスは音量・S（ソロ）・M（ミュート）を反映します")
         }
     }
 
@@ -239,7 +246,7 @@ private struct ChipButton: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(.bold))
-                .frame(width: 30, height: 30)
+                .frame(width: 28, height: 28)
                 .foregroundStyle(isOn ? Color.black : Color.secondary)
                 .background(isOn ? color : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
         }

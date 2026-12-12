@@ -120,7 +120,13 @@ final class PlayerEngine: ObservableObject {
         if startFrame >= length { startFrame = 0 }
         if !engine.isRunning { try? engine.start() }
         schedule(from: startFrame)
-        let start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.05))
+        // 全トラックを同じ時刻に鳴らし始める。
+        // 開始時刻が近すぎると、トラックが多いとき（楽器分離の6パート）に後半のトラックの準備が間に合わず
+        // 遅れて鳴り始め、先頭のトラック（Vocal）だけ先に走って聞こえるため、先に全トラックを準備して余裕を持たせる
+        for player in players { player.prepare(withFrameCount: 8192) }
+        clickNode.prepare(withFrameCount: 8192)
+        let lead = 0.15 + 0.03 * Double(players.count)
+        let start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: lead))
         for player in players { player.play(at: start) }
         clickNode.play(at: start)
         isPlaying = true
@@ -210,7 +216,28 @@ final class PlayerEngine: ObservableObject {
     private func setClickSchedule(_ schedule: ClickSchedule?) {
         guard schedule != clickSchedule else { return }
         clickSchedule = schedule
-        if isPlaying { seek(to: Double(currentFrame()) / sampleRate) }
+        if isPlaying { rescheduleClicks() }
+    }
+
+    /// 曲は止めずに、メトロノームのクリックだけを予約し直す
+    private func rescheduleClicks() {
+        guard let player = players.first,
+              let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
+              let playerTime = player.playerTime(forNodeTime: nodeTime) else {
+            seek(to: Double(currentFrame()) / sampleRate)
+            return
+        }
+        // 少し先の時点からクリックを鳴らし直す（ノードの時間軸は曲のフレームと同じ速さで進む）
+        let lead = AVAudioFramePosition(0.12 * sampleRate * Double(max(rate, 0.25)))
+        let musicFrame = startFrame + max(0, playerTime.sampleTime) + lead
+        let restart = AVAudioTime(sampleTime: nodeTime.sampleTime + lead, atRate: sampleRate)
+
+        clickNode.stop()
+        if let clickSchedule, let accentClick, let normalClick {
+            ClickGenerator.schedule(clickSchedule, on: clickNode, accent: accentClick, normal: normalClick,
+                                    sampleRate: sampleRate, from: Double(musicFrame) / sampleRate, until: duration)
+        }
+        clickNode.play(at: restart)
     }
 
     private func schedule(from frame: AVAudioFramePosition) {
