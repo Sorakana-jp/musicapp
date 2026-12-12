@@ -30,12 +30,12 @@ enum VocalNoteName {
     }
 }
 
-struct NoteRange: Equatable {
+struct NoteRange: Equatable, Codable {
     let lowest: Int
     let highest: Int
 }
 
-struct VocalRangeResult: Equatable {
+struct VocalRangeResult: Equatable, Codable {
     let sourceID: UUID
     let chest: NoteRange?
     let falsetto: NoteRange?

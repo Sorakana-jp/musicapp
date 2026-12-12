@@ -4,7 +4,9 @@ import PhotosUI
 /// アプリ全体で共有する状態（読み込んだ音源・解析結果）
 @MainActor
 final class AppModel: ObservableObject {
-    @Published private(set) var source: AudioSource?
+    @Published private(set) var source: AudioSource? {
+        didSet { history.protectedID = source?.id }
+    }
     @Published private(set) var isImporting = false
     /// 読み込み中の状況（URL 読み込みで使用）
     @Published private(set) var importMessage: String?
@@ -13,8 +15,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var isAnalyzing = false
     @Published var errorMessage: String?
     @Published private(set) var vocalRange: VocalRangeResult?
+    /// カウント挿入の結果（今の曲のもの）
+    @Published private(set) var silenceCut: SilenceCutResult?
 
     let separation = SeparationController()
+    let history = HistoryStore()
+
+    init() {
+        separation.onFinished = { [weak self] record in
+            self?.history.saveSeparation(record)
+        }
+    }
 
     private var analysisTask: Task<AnalysisResult?, Never>?
 
@@ -70,7 +81,10 @@ final class AppModel: ObservableObject {
             isAnalyzing = false
             separation.reset()
             vocalRange = nil
-            source = AudioSource(name: name, url: url, duration: duration)
+            silenceCut = nil
+            let newSource = AudioSource(name: name, url: url, duration: duration)
+            source = newSource
+            history.add(newSource)
         } catch let error as YouTubeImportError {
             errorMessage = error.localizedDescription
         } catch {
@@ -78,7 +92,56 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func setVocalRange(_ result: VocalRangeResult?) { vocalRange = result }
+    func setVocalRange(_ result: VocalRangeResult?) {
+        vocalRange = result
+        if let result { history.update(result.sourceID) { $0.vocalRange = result } }
+    }
+
+    func setSilenceCut(_ result: SilenceCutResult?) {
+        silenceCut = result
+        if let result, let id = source?.id { history.saveSilenceCut(result, id: id) }
+    }
+
+    // MARK: - 履歴
+
+    /// 履歴の曲を開く。保存してある結果はすぐに表示し、分離などはやり直さない
+    func openHistory(_ entry: HistoryEntry) {
+        guard entry.id != source?.id else { return }
+        guard !isImporting, !separation.phase.isRunning else {
+            errorMessage = "処理中は履歴を開けません。終わってからもう一度お試しください"
+            return
+        }
+        guard let file = entry.source, FileManager.default.fileExists(atPath: history.url(entry.id, file).path) else {
+            errorMessage = "この曲の音声がまだ保存中か、見つかりません"
+            return
+        }
+        analysisTask?.cancel()
+        analysisTask = nil
+        isAnalyzing = false
+        separation.reset()
+        analysis = entry.analysis
+        vocalRange = entry.vocalRange
+        silenceCut = entry.silenceCut.map {
+            SilenceCutResult(url: history.url(entry.id, $0.file), cutSeconds: $0.cutSeconds,
+                             countBeats: $0.countBeats, countSeconds: $0.countSeconds)
+        }
+        source = AudioSource(id: entry.id, name: entry.name, url: history.url(entry.id, file), duration: entry.duration)
+        history.touch(entry.id)
+
+        let stems = entry.stems.mapValues { history.url(entry.id, $0) }
+        let lead = entry.lead.map { history.url(entry.id, $0) }
+        let backing = entry.backing.map { history.url(entry.id, $0) }
+        let quality = entry.harmonyQuality.flatMap(HarmonyQuality.init(rawValue:))
+        var modes: [SeparationMode: Set<String>] = [:]
+        for (key, parts) in entry.modes {
+            if let mode = SeparationMode(rawValue: key) { modes[mode] = Set(parts) }
+        }
+        let harmony = entry.harmony
+        Task {
+            await separation.restore(sourceID: entry.id, stems: stems, lead: lead, backing: backing,
+                                     quality: quality, modes: modes, harmony: harmony)
+        }
+    }
 
     /// キー・BPM 推定（結果はキャッシュし、複数画面から同時に呼ばれても1回だけ実行）
     func ensureAnalysis() async -> AnalysisResult? {
@@ -95,6 +158,7 @@ final class AppModel: ObservableObject {
         let result = await task.value
         guard source?.id == src.id else { return result }
         analysis = result
+        if let result { history.update(src.id) { $0.analysis = result } }
         isAnalyzing = false
         analysisTask = nil
         if result == nil { errorMessage = "キー・BPMの解析に失敗しました" }

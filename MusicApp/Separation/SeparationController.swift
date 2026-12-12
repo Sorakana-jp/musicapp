@@ -30,6 +30,8 @@ final class SeparationController: ObservableObject {
     private var vocalSplit: (sourceID: UUID, quality: HarmonyQuality, lead: URL, backing: URL)?
     private var task: Task<Void, Never>?
     private var runningMode: SeparationMode?
+    /// 分離が終わったら呼ぶ（履歴に保存する）
+    var onFinished: ((SeparationRecord) -> Void)?
 
     static func configure() {}
 
@@ -63,10 +65,13 @@ final class SeparationController: ObservableObject {
         runningMode = mode
         task = Task {
             do {
-                var files = try await rawStems(for: source)
+                let stems = try await rawStems(for: source, extractingVocals: mode == .harmony)
+                var files = stems
                 var harmony: HarmonyResult?
+                var vocalPair: (lead: URL, backing: URL)?
                 if mode == .harmony {
                     let split = try await splitVocals(files: files, source: source, quality: quality)
+                    vocalPair = split
                     files["vocals"] = nil
                     files["lead"] = split.lead
                     files["backing"] = split.backing
@@ -86,6 +91,9 @@ final class SeparationController: ObservableObject {
                 if !Task.isCancelled {
                     outputs[mode] = SeparationOutput(sourceID: source.id, mode: mode, parts: parts,
                                                      tracks: tracks, harmony: harmony)
+                    onFinished?(SeparationRecord(sourceID: source.id, mode: mode, parts: parts, stems: stems,
+                                                 lead: vocalPair?.lead, backing: vocalPair?.backing,
+                                                 quality: mode == .harmony ? quality : nil, harmony: harmony))
                 }
             } catch is CancellationError {
             } catch {
@@ -106,6 +114,35 @@ final class SeparationController: ObservableObject {
         let files = try await rawStems(for: source)
         guard let url = files["vocals"] else { throw RenderError.failed }
         return url
+    }
+
+    // MARK: - 履歴から復元
+
+    /// 保存しておいたパートから分離結果を組み立て直す（分離はし直さない）
+    func restore(sourceID: UUID, stems: [String: URL], lead: URL?, backing: URL?, quality: HarmonyQuality?,
+                 modes: [SeparationMode: Set<String>], harmony: HarmonyResult?) async {
+        reset()
+        if !stems.isEmpty { raw = (sourceID, stems) }
+        if let lead, let backing, let quality { vocalSplit = (sourceID, quality, lead, backing) }
+        for (mode, parts) in modes {
+            var files = stems
+            if mode == .harmony {
+                guard let lead, let backing else { continue }
+                files["vocals"] = nil
+                files["lead"] = lead
+                files["backing"] = backing
+            }
+            guard !files.isEmpty else { continue }
+            let input = files
+            guard let tracks = try? await Task.detached(priority: .userInitiated, operation: {
+                try Self.makeTracks(raw: input, mode: mode, parts: parts)
+            }).value else { continue }
+            // 組み立て中に別の曲を開いたり分離し直したりしたら反映しない
+            guard raw?.sourceID == sourceID || (raw == nil && stems.isEmpty), outputs[mode] == nil,
+                  runningMode != mode else { continue }
+            outputs[mode] = SeparationOutput(sourceID: sourceID, mode: mode, parts: parts, tracks: tracks,
+                                             harmony: mode == .harmony ? harmony : nil)
+        }
     }
 
     // MARK: - メイン／ハモリ
@@ -183,7 +220,7 @@ final class SeparationController: ObservableObject {
 
     // MARK: - 分離
 
-    private func rawStems(for source: AudioSource) async throws -> [String: URL] {
+    private func rawStems(for source: AudioSource, extractingVocals: Bool = false) async throws -> [String: URL] {
         if let raw, raw.sourceID == source.id { return raw.files }
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
@@ -198,14 +235,18 @@ final class SeparationController: ObservableObject {
             Memory.clearCache()
         }
 
-        phase = .separating(0)
+        phase = extractingVocals ? .extractingVocals(0) : .separating(0)
         // 配列を直接渡すと区切り（約7.8秒）ごとの進捗が受け取れる
         let audio = try DemucsAudio.load(source.url, sampleRate: 44_100)
         let result = try await separator.separate(AudioTensor(audio)) { [weak self] progress in
             let fraction = progress.fractionCompleted
             Task { @MainActor in
-                guard let self, case .separating = self.phase else { return }
-                self.phase = .separating(fraction)
+                guard let self else { return }
+                switch self.phase {
+                case .separating: self.phase = .separating(fraction)
+                case .extractingVocals: self.phase = .extractingVocals(fraction)
+                default: break
+                }
             }
         }
         try Task.checkCancellation()

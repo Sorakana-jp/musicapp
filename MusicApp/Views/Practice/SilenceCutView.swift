@@ -8,7 +8,8 @@ struct SilenceCutView: View {
     @State private var countBeats = 4
     @State private var bpm: Double = 120
     @State private var thresholdDB: Float = -50
-    @State private var result: SilenceCutResult?
+    /// 結果は曲ごとに履歴へ残すので、画面ではなく AppModel が持つ
+    private var result: SilenceCutResult? { model.silenceCut }
     @State private var isProcessing = false
 
     var body: some View {
@@ -68,12 +69,20 @@ struct SilenceCutView: View {
             }
         }
         .navigationTitle("カウント挿入")
-        .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
+        .safeAreaInset(edge: .bottom) {
+            // カウントを挿入するまでは再生バーを出さない
+            if result != nil { PlayerBar(player: player) }
+        }
         .task {
             load(result?.url ?? source.url)
             if let analysis = await model.ensureAnalysis() {
                 bpm = analysis.bpm
                 player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
+                // 挿入済みの結果を開いたときは、カット・カウントの分だけ拍の位置をずらす
+                if let result {
+                    bpm = analysis.bpm
+                    player.metronome.baseOffset = analysis.beatOffset - result.cutSeconds + result.countSeconds
+                }
             }
         }
         .onDisappear { player.teardown() }
@@ -93,7 +102,7 @@ struct SilenceCutView: View {
                 try SilenceCutter.process(source: url, name: name, thresholdDB: threshold,
                                           bpm: tempo, countBeats: beats)
             }.value
-            result = output
+            model.setSilenceCut(output)
             load(output.url)
             // カット・カウント挿入後の音源に合わせて拍の位置をずらす
             if let analysis = model.analysis {

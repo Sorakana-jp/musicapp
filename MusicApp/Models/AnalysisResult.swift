@@ -1,6 +1,6 @@
 import Foundation
 
-struct MusicalKey: Equatable {
+struct MusicalKey: Equatable, Codable {
     static let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
     var tonic: Int      // 0 = C
@@ -15,7 +15,7 @@ struct MusicalKey: Equatable {
     }
 }
 
-struct AnalysisResult: Equatable {
+struct AnalysisResult: Equatable, Codable {
     var bpm: Double
     /// 最初の拍の位置（秒）
     var beatOffset: Double

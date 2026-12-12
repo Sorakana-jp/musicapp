@@ -1,13 +1,13 @@
 import Accelerate
 import Foundation
 
-struct HarmonyInterval: Hashable, Identifiable {
+struct HarmonyInterval: Hashable, Identifiable, Codable {
     let name: String        // 例：3度下、5度下、オクターブ下
     let percent: Int        // ハモリが鳴っている時間に対する割合
     var id: String { name }
 }
 
-struct HarmonyResult: Equatable {
+struct HarmonyResult: Equatable, Codable {
     let intervals: [HarmonyInterval]
     /// 2声以上のハモリが同時に鳴っている割合
     let multiVoicePercent: Int

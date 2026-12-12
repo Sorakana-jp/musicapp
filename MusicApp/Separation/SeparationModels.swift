@@ -32,6 +32,19 @@ struct SeparationOutput {
     var harmony: HarmonyResult? = nil
 }
 
+/// 分離が終わったときに履歴へ渡す内容
+struct SeparationRecord {
+    let sourceID: UUID
+    let mode: SeparationMode
+    let parts: Set<String>
+    /// Demucs の6パート（楽器分離・伴奏分離・ハモリ分離で共通）
+    let stems: [String: URL]
+    let lead: URL?
+    let backing: URL?
+    let quality: HarmonyQuality?
+    let harmony: HarmonyResult?
+}
+
 /// ハモリ分離の処理方法
 enum HarmonyQuality: String, CaseIterable, Identifiable, Hashable {
     case fast, accurate
@@ -51,6 +64,8 @@ enum SeparationPhase: Equatable {
     case separating(Double)
     case splittingVocals(Double)
     case analyzingHarmony
+    /// ハモリ分離の最初の段階（Demucs でボーカルを取り出す）
+    case extractingVocals(Double)
     case writing
 
     var isRunning: Bool { self != .idle }
@@ -61,6 +76,7 @@ enum SeparationPhase: Equatable {
         case .downloading(let f): String(format: "モデルをダウンロード中… %.0f%%", f * 100)
         case .loading: "モデルを準備中…"
         case .separating(let f): String(format: "分離中… %.0f%%", f * 100)
+        case .extractingVocals(let f): String(format: "ボーカル抽出中… %.0f%%", f * 100)
         case .splittingVocals(let f): String(format: "メインとハモリを分離中… %.0f%%", f * 100)
         case .analyzingHarmony: "ハモリの種類を判定中…"
         case .writing: "保存中…"
@@ -69,7 +85,7 @@ enum SeparationPhase: Equatable {
 
     var fraction: Double? {
         switch self {
-        case .downloading(let f), .separating(let f), .splittingVocals(let f): f
+        case .downloading(let f), .separating(let f), .extractingVocals(let f), .splittingVocals(let f): f
         default: nil
         }
     }

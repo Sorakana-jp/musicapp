@@ -2,7 +2,8 @@ import Foundation
 
 /// 読み込み済み音源（内部形式: 44.1kHz / 2ch / Float32 の CAF）
 struct AudioSource: Identifiable, Equatable {
-    let id = UUID()
+    /// 履歴の ID と同じ（履歴から開いたときは保存したときの ID）
+    var id = UUID()
     let name: String
     let url: URL
     let duration: TimeInterval

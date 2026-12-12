@@ -46,12 +46,32 @@ final class PlayerEngine: ObservableObject {
     private var clickSchedule: ClickSchedule?
     private var accentClick: AVAudioPCMBuffer?
     private var normalClick: AVAudioPCMBuffer?
+    /// 画面ごとの再生位置（同じ音を読み込み直したら、閉じたときの位置から再開する）。
+    /// 画面を作り直しても残るよう、エンジンの外に置く
+    private static var resumeFrames: [[URL]: AVAudioFramePosition] = [:]
+    private var loadedURLs: [URL] = []
+    private var watchdog: Task<Void, Never>?
+    private var observers: [NSObjectProtocol] = []
 
     init() {
         for node in [clickNode, submix, timePitch] as [AVAudioNode] {
             engine.attach(node)
         }
         applyMetronome()
+        // 出力先の変更や割り込み（重い処理・他アプリ）でエンジンが止まったら立て直す
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                            queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.recoverEngine() }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.recoverEngine() }
+        })
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     /// 解析結果からメトロノームの初期値を設定
@@ -66,11 +86,14 @@ final class PlayerEngine: ObservableObject {
 
     /// 複数トラック（分離したパートなど）を同時再生用に読み込む
     func load(urls: [URL]) throws {
+        // 同じ音を読み込み直すとき（タブを切り替えて戻ったときなど）は位置を引き継ぐ
+        let resume = Self.resumeFrames[urls] ?? 0
         stopNodes()
         stopTimer()
         engine.stop()
         isPlaying = false
 
+        try? AVAudioSession.sharedInstance().setActive(true)
         let newFiles = try urls.map { try AVAudioFile(forReading: $0) }
         guard let first = newFiles.first else { throw AudioLoaderError.unsupported }
         let format = first.processingFormat
@@ -96,8 +119,9 @@ final class PlayerEngine: ObservableObject {
 
         updateClickVolume()
         duration = Double(length) / sampleRate
-        startFrame = 0
-        currentTime = 0
+        startFrame = min(resume, length)
+        currentTime = Double(startFrame) / sampleRate
+        loadedURLs = urls
         isLoaded = true
     }
 
@@ -107,6 +131,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     func teardown() {
+        if isLoaded { Self.resumeFrames[loadedURLs] = isPlaying ? currentFrame() : startFrame }
+        watchdog?.cancel()
+        watchdog = nil
         stopNodes()
         stopTimer()
         engine.stop()
@@ -119,7 +146,14 @@ final class PlayerEngine: ObservableObject {
     func play() {
         guard isLoaded, !isPlaying, length > 0 else { return }
         if startFrame >= length { startFrame = 0 }
-        if !engine.isRunning { try? engine.start() }
+        if !engine.isRunning {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            try? engine.start()
+        }
+        startNodes()
+    }
+
+    private func startNodes() {
         schedule(from: startFrame)
         // 全トラックを同じ時刻に鳴らし始める。
         // 開始時刻が近すぎると、トラックが多いとき（楽器分離の6パート）に後半のトラックの準備が間に合わず
@@ -132,10 +166,51 @@ final class PlayerEngine: ObservableObject {
         clickNode.play(at: start)
         isPlaying = true
         startTimer()
+        watchForSilence()
+    }
+
+    /// 再生を始めても音が進まない（エンジンが実際には動いていない）ときは、エンジンを立て直して鳴らし直す
+    private func watchForSilence() {
+        watchdog?.cancel()
+        let gen = generation
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard let self, !Task.isCancelled, self.isPlaying, self.generation == gen else { return }
+            let rendering = self.players.first?.lastRenderTime.map { $0.isSampleTimeValid } ?? false
+            if !rendering || self.currentFrame() == self.startFrame {
+                self.restartEngine()
+            }
+        }
+    }
+
+    private func recoverEngine() {
+        guard isLoaded, !engine.isRunning || isPlaying else { return }
+        restartEngine()
+    }
+
+    private func restartEngine() {
+        let wasPlaying = isPlaying
+        if wasPlaying { startFrame = currentFrame() }
+        stopNodes()
+        stopTimer()
+        isPlaying = false
+        engine.stop()
+        try? AVAudioSession.sharedInstance().setActive(true)
+        engine.prepare()
+        guard (try? engine.start()) != nil else { return }
+        if wasPlaying {
+            // 立て直しても鳴らない場合に何度も繰り返さないよう、見張りは付けずに一度だけ鳴らし直す
+            schedule(from: startFrame)
+            for player in players { player.play() }
+            clickNode.play()
+            isPlaying = true
+            startTimer()
+        }
     }
 
     func pause() {
         guard isPlaying else { return }
+        watchdog?.cancel()
         startFrame = currentFrame()
         stopNodes()
         stopTimer()

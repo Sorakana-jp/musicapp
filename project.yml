@@ -13,7 +13,7 @@ settings:
     # 音声解析を Debug ビルドでも実用速度で動かすため最適化を有効化
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     GENERATE_INFOPLIST_FILE: YES
-    INFOPLIST_KEY_CFBundleDisplayName: MusicApp
+    INFOPLIST_KEY_CFBundleDisplayName: 音楽ツール
     INFOPLIST_KEY_UILaunchScreen_Generation: YES
     INFOPLIST_KEY_UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     INFOPLIST_KEY_UIFileSharingEnabled: YES

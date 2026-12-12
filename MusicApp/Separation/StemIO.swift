@@ -69,13 +69,14 @@ enum MixFormat: String, CaseIterable, Identifiable {
 
 /// 音量・ミュートを反映したミックスを書き出す
 enum MixExporter {
-    static func export(tracks: [URL], gains: [Float], format: MixFormat, to url: URL) throws {
+    static func export(tracks: [URL], gains: [Float], format: MixFormat, bitRate: Int = 256_000,
+                       to url: URL) throws {
         let pcm = AudioLoader.targetFormat
         let inputs = try tracks.map { try AVAudioFile(forReading: $0) }
         let settings: [String: Any] = format == .wav
             ? WAVSettings.pcm16(sampleRate: pcm.sampleRate, channels: 2)
             : [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: pcm.sampleRate,
-               AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000]
+               AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: bitRate]
         let output = try AVAudioFile(forWriting: url, settings: settings,
                                      commonFormat: .pcmFormatFloat32, interleaved: false)
         let chunk: AVAudioFrameCount = 32_768
