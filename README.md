@@ -4,7 +4,7 @@
 
 - 対応 OS: iOS 26 以上（iOS 27 端末でも動作）（iPhone 14 以上）
 - Bundle ID: jp.pronama.musicapp
-- 技術: Swift / SwiftUI / AVFoundation / Accelerate（M4以降: Core ML / demucs-swift / YoutubeDL-iOS）
+- 技術: Swift / SwiftUI / AVFoundation / Accelerate / demucs-mlx-swift / YouTubeKit
 - プロジェクト生成: XcodeGen（project.yml）
 - ビルド: [ios-builder](https://github.com/MobAI-App/ios-builder)（GitHub Actions の macOS ランナー）+ MobAI
 

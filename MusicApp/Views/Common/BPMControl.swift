@@ -51,6 +51,15 @@ struct BPMControl: View {
     }
 }
 
+/// BPM 入力シートを他の画面から使うための入口
+struct BPMInputSheetHost: View {
+    @Binding var value: Double
+    var body: some View {
+        BPMInputSheet(title: "BPM", value: $value, range: 30...300)
+            .presentationDetents([.medium])
+    }
+}
+
 private struct BPMInputSheet: View {
     let title: String
     @Binding var value: Double

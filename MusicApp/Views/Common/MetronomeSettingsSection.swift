@@ -3,96 +3,186 @@ import SwiftUI
 /// メトロノームの操作（再生バーのポップアップと、メトロノーム画面で共通）
 struct MetronomeControls: View {
     @ObservedObject var player: PlayerEngine
-    var compact = false
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
-            Toggle(isOn: $player.metronomeOn) {
-                Label("メトロノーム", systemImage: "metronome")
-                    .font(compact ? .subheadline.weight(.semibold) : .headline)
+        VStack(spacing: 22) {
+            header
+            bpmBlock
+            Divider()
+            accentBlock
+            volumeBlock
+        }
+    }
+
+    // MARK: - 見出し
+
+    private var header: some View {
+        HStack {
+            Image(systemName: "metronome.fill")
+                .foregroundStyle(.secondary)
+            Text("メトロノーム")
+                .font(.headline)
+            Spacer()
+            Toggle("メトロノーム", isOn: $player.metronomeOn)
+                .labelsHidden()
+        }
+    }
+
+    // MARK: - BPM
+
+    private var bpmBlock: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 0) {
+                RoundButton(systemName: "minus") { stepBPM(-1) }
+                    .disabled(player.metronome.bpm <= 30)
+                Spacer(minLength: 8)
+                BPMValueButton(value: $player.metronome.bpm, isAnalyzing: model.isAnalyzing)
+                Spacer(minLength: 8)
+                RoundButton(systemName: "plus") { stepBPM(1) }
+                    .disabled(player.metronome.bpm >= 300)
             }
 
-            Row(title: "BPM", compact: compact) {
-                if model.isAnalyzing {
-                    ProgressView().controlSize(.small)
-                }
-                BPMControl(title: "BPM", value: $player.metronome.bpm, compact: true)
-            }
-
-            // 倍・半テンポの検出ずれをワンタップで補正
-            HStack(spacing: 6) {
-                Button("½×") { player.metronome.bpm /= 2 }
+            // 倍・半テンポの検出ずれ補正と推定値に戻す
+            HStack(spacing: 10) {
+                PillButton(title: "½×") { player.metronome.bpm /= 2 }
                     .disabled(player.metronome.bpm / 2 < 30)
-                Button("2×") { player.metronome.bpm *= 2 }
+                PillButton(title: "2×") { player.metronome.bpm *= 2 }
                     .disabled(player.metronome.bpm * 2 > 300)
-                Spacer(minLength: 0)
                 if let analysis = model.analysis {
-                    Button {
+                    PillButton(title: "推定 \(analysis.bpmText)", systemImage: "arrow.uturn.backward") {
                         player.metronome.bpm = analysis.bpm
-                    } label: {
-                        Label(analysis.bpmText, systemImage: "arrow.uturn.backward")
-                            .lineLimit(1)
                     }
                     .disabled(player.metronome.bpm == analysis.bpm)
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .font(.footnote)
-
-            // 「ピーン」を何拍目に置くか
-            Row(title: "アクセント", compact: compact) {
-                // 戻す／進むで1拍ずつ移動（4の次は1、1の前は4）
-                HStack(spacing: 6) {
-                    Button { shiftAccent(-1) } label: { Image(systemName: "chevron.left") }
-                        .accessibilityLabel("アクセントを1拍戻す")
-                    Text("\(player.metronome.accentShift + 1)拍目")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .frame(minWidth: 48)
-                    Button { shiftAccent(1) } label: { Image(systemName: "chevron.right") }
-                        .accessibilityLabel("アクセントを1拍進める")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-
-            HStack(spacing: 8) {
-                Image(systemName: "speaker.fill")
-                Slider(value: $player.metronomeVolume, in: 0...1)
-                Image(systemName: "speaker.wave.3.fill")
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
         }
     }
-}
 
-extension MetronomeControls {
-    fileprivate func shiftAccent(_ delta: Int) {
+    // MARK: - アクセント
+
+    private var accentBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("アクセント")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                RoundButton(systemName: "chevron.left", size: 36) { shiftAccent(-1) }
+                    .accessibilityLabel("アクセントを1拍戻す")
+                // 拍のドット（塗りつぶし＝アクセント）
+                HStack(spacing: 10) {
+                    ForEach(0..<player.metronome.beatsPerBar, id: \.self) { beat in
+                        Circle()
+                            .fill(beat == player.metronome.accentShift ? Color.primary : Color.secondary.opacity(0.25))
+                            .frame(width: beat == player.metronome.accentShift ? 14 : 10,
+                                   height: beat == player.metronome.accentShift ? 14 : 10)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .animation(.snappy(duration: 0.2), value: player.metronome.accentShift)
+                .accessibilityElement()
+                .accessibilityLabel("アクセント \(player.metronome.accentShift + 1)拍目")
+                RoundButton(systemName: "chevron.right", size: 36) { shiftAccent(1) }
+                    .accessibilityLabel("アクセントを1拍進める")
+            }
+        }
+    }
+
+    // MARK: - 音量
+
+    private var volumeBlock: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+            Slider(value: $player.metronomeVolume, in: 0...1)
+                .tint(.primary)
+            Image(systemName: "speaker.wave.3.fill")
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+
+    // MARK: - Helpers
+
+    private func stepBPM(_ direction: Int) {
+        let value = player.metronome.bpm
+        let next = direction > 0 ? floor(value) + 1 : ceil(value) - 1
+        player.metronome.bpm = min(max(next, 30), 300)
+    }
+
+    private func shiftAccent(_ delta: Int) {
         let n = max(1, player.metronome.beatsPerBar)
         player.metronome.accentShift = ((player.metronome.accentShift + delta) % n + n) % n
     }
 }
 
-/// 左に見出し・右に操作
-private struct Row<Content: View>: View {
-    let title: String
-    let compact: Bool
-    @ViewBuilder let content: Content
+/// 大きな BPM 表示（タップで直接入力）
+private struct BPMValueButton: View {
+    @Binding var value: Double
+    let isAnalyzing: Bool
+    @State private var showInput = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(compact ? .footnote : .body)
-                .foregroundStyle(compact ? .secondary : .primary)
-                .lineLimit(1)
-                .fixedSize()
-            Spacer(minLength: 4)
-            content
+        Button { showInput = true } label: {
+            VStack(spacing: 0) {
+                if isAnalyzing {
+                    ProgressView().frame(height: 40)
+                } else {
+                    Text(BPMFormat.string(value))
+                        .font(.system(size: 40, weight: .semibold, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                Text("BPM")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minWidth: 110)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("BPM \(BPMFormat.string(value))、タップで入力")
+        .sheet(isPresented: $showInput) {
+            BPMInputSheetHost(value: $value)
+        }
+    }
+}
+
+private struct RoundButton: View {
+    let systemName: String
+    var size: CGFloat = 44
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .frame(width: size, height: size)
+                .background(Color(.tertiarySystemFill), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+}
+
+private struct PillButton: View {
+    let title: String
+    var systemImage: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage { Image(systemName: systemImage).font(.caption.weight(.semibold)) }
+                Text(title)
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
     }
 }
 
@@ -103,7 +193,7 @@ struct MetronomeSettingsSection: View {
     var body: some View {
         Section {
             MetronomeControls(player: player)
-                .padding(.vertical, 6)
+                .padding(.vertical, 10)
         } footer: {
             Text("曲の最初の音を1拍目にしてクリックを鳴らします。アクセント（高い音）が曲の1拍目とずれるときは、アクセントの位置を変えてください。再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます")
         }

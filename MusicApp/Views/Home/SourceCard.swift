@@ -74,7 +74,7 @@ struct SourceCard: View {
                 Task { await model.importURL(url) }
             }
         } message: {
-            Text("YouTubeなどの動画URLを入力してください")
+            Text("YouTubeの動画URLを入力してください（youtu.be も可）")
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: Self.fileTypes) { result in
             switch result {

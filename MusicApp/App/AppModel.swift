@@ -40,7 +40,6 @@ final class AppModel: ObservableObject {
             let result = try await YouTubeImporter.importAudio(from: url) { [weak self] stage in
                 guard let self else { return }
                 switch stage {
-                case .preparing: self.importMessage = "準備中…（初回のみ）"; self.importProgress = nil
                 case .fetchingInfo: self.importMessage = "情報を取得中…"; self.importProgress = nil
                 case .downloading(let f): self.importMessage = "ダウンロード中…"; self.importProgress = f
                 case .converting: self.importMessage = "変換中…"; self.importProgress = nil

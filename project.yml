@@ -24,8 +24,8 @@ packages:
   DemucsMLX:
     url: https://github.com/ssmall256/demucs-mlx-swift
     from: "0.1.0"
-  YoutubeDL:
-    url: https://github.com/kewlbear/YoutubeDL-iOS
+  YouTubeKit:
+    url: https://github.com/alexeichhorn/YouTubeKit
     branch: main
 
 targets:
@@ -39,8 +39,8 @@ targets:
         product: DemucsMLX
       - package: DemucsMLX
         product: DemucsAudio
-      - package: YoutubeDL
-        product: YoutubeDL
+      - package: YouTubeKit
+        product: YouTubeKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.pronama.musicapp
