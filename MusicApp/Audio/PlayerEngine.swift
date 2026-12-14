@@ -327,7 +327,8 @@ final class PlayerEngine: ObservableObject {
         // ノードの時間軸での「今」（これより前には予約できない）
         let nodeNow = AVAudioFramePosition(now * sampleRate) - startFrame
 
-        while true {
+        // 念のための上限（0.3 秒先までなら BPM 300 でも 2〜3 個しか予約しない）
+        for _ in 0..<64 {
             let t: Double
             let accent: Bool
             if isFree {
@@ -335,10 +336,15 @@ final class PlayerEngine: ObservableObject {
                 t = lastClickTime.map { $0 + interval } ?? now
                 accent = ClickGenerator.isAccent(freeBeatIndex - schedule.accentShift, beatsPerBar: schedule.beatsPerBar)
             } else {
-                // 曲あり：曲の最初の音を基準にした拍の位置のうち、直前のクリックより後のもの
+                // 曲あり：曲の最初の音を基準にした拍の位置のうち、直前のクリックより後のもの。
+                // 割り算の誤差で「直前と同じ拍」がまた選ばれると無限に予約し続けて固まるので、
+                // 直前より 1ms 以上後になるまで拍を進める
                 let after = lastClickTime ?? (now - 1e-6)
                 var k = Int(floor((after - schedule.offset) / interval)) + 1
                 if schedule.offset + Double(k) * interval < 0 { k = Int(ceil(-schedule.offset / interval)) }
+                if let last = lastClickTime {
+                    while schedule.offset + Double(k) * interval <= last + 0.001 { k += 1 }
+                }
                 t = schedule.offset + Double(k) * interval
                 accent = ClickGenerator.isAccent(k - schedule.accentShift, beatsPerBar: schedule.beatsPerBar)
             }
