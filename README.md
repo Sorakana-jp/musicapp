@@ -2,19 +2,10 @@
 
 音源の分離・再生補助・分析を iPhone 内で行う iOS アプリ（個人用）。
 
-- 対応 OS: iOS 26 以上（iOS 27 端末でも動作）（iPhone 14 以上）
-- Bundle ID: jp.pronama.musicapp
+- 対応 OS: iOS 26 以上
 - 技術: Swift / SwiftUI / AVFoundation / Accelerate / demucs-mlx-swift / YouTubeKit
 - プロジェクト生成: XcodeGen（project.yml）
 - ビルド: [ios-builder](https://github.com/MobAI-App/ios-builder)（GitHub Actions の macOS ランナー）+ MobAI
-
-## ビルド
-
-```powershell
-builder ios build --unsigned               # IPA を dist/ に出力
-builder ios build --profile development    # 署名ビルド
-builder ios share                          # MobAI で確認
-```
 
 ## 画面構成
 
@@ -30,14 +21,14 @@ builder ios share                          # MobAI で確認
 
 | # | 内容 | 状態 |
 |---|---|---|
-| M0 | 雛形・3タブ・ビルド/署名/MobAI 確認 | 実装済み（ビルド確認待ち） |
-| M1 | 音源読み込み（ファイル/カメラロール）・音声変換・共通プレイヤー | 実装済み（ビルド確認待ち） |
-| M2 | 練習タブ：メトロノーム / 無音カット・カウント | 実装済み（ビルド確認待ち） |
-| M3 | 分析タブ：キー・BPM 推定・変更 | 実装済み（ビルド確認待ち） |
+| M0 | 雛形・3タブ・ビルド/署名/MobAI 確認 | 実装済み |
+| M1 | 音源読み込み（ファイル/カメラロール）・音声変換・共通プレイヤー | 実装済み |
+| M2 | 練習タブ：メトロノーム / 無音カット・カウント | 実装済み |
+| M3 | 分析タブ：キー・BPM 推定・変更 | 実装済み |
 | M4 | 分離タブ：楽器分離・伴奏分離・ミキサー・書き出し | 実装済み |
 | M5 | 分析タブ：ボーカル音域 | 実装済み |
 | M6 | 機能間の自動実行（キー・BPM 連携） | 一部のみ（推定は連携済み・変更は未対応）→ スキップ |
-| M7 | YouTube URL 読み込み | 実装済み（ビルド確認待ち） |
+| M7 | YouTube URL 読み込み | 実装済み |
 | M8 | Audio to MIDI（MIDI 出力） | 中止（MuScriptor small を試作したが実機で動かず、機能ごと削除） |
 | M9 | 楽譜表示・MusicXML/PDF 書き出し | 中止（M8 とあわせて取りやめ） |
 
