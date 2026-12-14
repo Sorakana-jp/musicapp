@@ -292,25 +292,65 @@ final class PlayerEngine: ObservableObject {
         if isPlaying { rescheduleClicks() }
     }
 
-    /// 曲は止めずに、メトロノームのクリックだけを予約し直す
-    private func rescheduleClicks() {
-        let player = timeNode
-        guard let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
-              let playerTime = player.playerTime(forNodeTime: nodeTime) else {
-            seek(to: Double(currentFrame()) / sampleRate)
-            return
-        }
-        // 少し先の時点からクリックを鳴らし直す（ノードの時間軸は曲のフレームと同じ速さで進む）
-        let lead = AVAudioFramePosition(0.12 * sampleRate * Double(max(rate, 0.25)))
-        let musicFrame = startFrame + max(0, playerTime.sampleTime) + lead
-        let restart = AVAudioTime(sampleTime: nodeTime.sampleTime + lead, atRate: sampleRate)
+    // MARK: - クリック（少し先の分だけ順に予約する）
+    //
+    // 以前は設定を変えるたびにクリックのノードを止めて全部予約し直していたため、変えた瞬間に音が途切れていた。
+    // いまはノードを止めずに「0.3 秒先まで」だけを順に予約していく。設定を変えると、すでに予約した分
+    // （最大 0.3 秒）を鳴らしたあと、次のクリックから新しいテンポ・位置になる
 
-        clickNode.stop()
-        if let clickSchedule, let accentClick, let normalClick {
-            ClickGenerator.schedule(clickSchedule, on: clickNode, accent: accentClick, normal: normalClick,
-                                    sampleRate: sampleRate, from: Double(musicFrame) / sampleRate, until: duration)
+    /// 最後に予約したクリックの時刻（曲の中の秒）。nil = まだ予約していない
+    private var lastClickTime: Double?
+    /// 曲なしのときの拍の番号（アクセントの位置に使う）
+    private var freeBeatIndex = 0
+    private static let clickLookahead = 0.3
+
+    /// 設定が変わったとき：止めずに、この先の分を新しい設定で予約していく
+    private func rescheduleClicks() {
+        fillClicks()
+    }
+
+    /// 再生を始める位置で、クリックの予約を最初からやり直す（ノードは止めてある前提）
+    private func resetClicks(from frame: AVAudioFramePosition) {
+        lastClickTime = nil
+        freeBeatIndex = 0
+        fillClicks(now: Double(frame) / sampleRate)
+    }
+
+    /// now（曲の中の秒）から少し先までのクリックを予約する
+    private func fillClicks(now explicitNow: Double? = nil) {
+        guard let schedule = clickSchedule, schedule.bpm > 0,
+              let accentClick, let normalClick else { return }
+        let now = explicitNow ?? Double(currentFrame()) / sampleRate
+        let horizon = now + Self.clickLookahead * Double(max(rate, 0.25))
+        let interval = 60 / schedule.bpm
+        let isFree = players.isEmpty
+        // ノードの時間軸での「今」（これより前には予約できない）
+        let nodeNow = AVAudioFramePosition(now * sampleRate) - startFrame
+
+        while true {
+            let t: Double
+            let accent: Bool
+            if isFree {
+                // 曲なし：直前のクリックから今のテンポの間隔で（テンポを変えても拍が飛ばない）
+                t = lastClickTime.map { $0 + interval } ?? now
+                accent = ClickGenerator.isAccent(freeBeatIndex - schedule.accentShift, beatsPerBar: schedule.beatsPerBar)
+            } else {
+                // 曲あり：曲の最初の音を基準にした拍の位置のうち、直前のクリックより後のもの
+                let after = lastClickTime ?? (now - 1e-6)
+                var k = Int(floor((after - schedule.offset) / interval)) + 1
+                if schedule.offset + Double(k) * interval < 0 { k = Int(ceil(-schedule.offset / interval)) }
+                t = schedule.offset + Double(k) * interval
+                accent = ClickGenerator.isAccent(k - schedule.accentShift, beatsPerBar: schedule.beatsPerBar)
+            }
+            if t > horizon || t >= duration { break }
+            lastClickTime = t
+            if isFree { freeBeatIndex += 1 }
+            let when = AVAudioFramePosition((t * sampleRate).rounded()) - startFrame
+            guard when >= nodeNow else { continue }
+            clickNode.scheduleBuffer(accent ? accentClick : normalClick,
+                                     at: AVAudioTime(sampleTime: when, atRate: sampleRate),
+                                     options: [], completionHandler: nil)
         }
-        clickNode.play(at: restart)
     }
 
     private func schedule(from frame: AVAudioFramePosition) {
@@ -330,10 +370,7 @@ final class PlayerEngine: ObservableObject {
                 }
             }
         }
-        if let clickSchedule, let accentClick, let normalClick {
-            ClickGenerator.schedule(clickSchedule, on: clickNode, accent: accentClick, normal: normalClick,
-                                    sampleRate: sampleRate, from: Double(frame) / sampleRate, until: duration)
-        }
+        resetClicks(from: frame)
     }
 
     private func didFinish() {
@@ -359,7 +396,7 @@ final class PlayerEngine: ObservableObject {
 
     private func startTimer() {
         stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isPlaying else { return }
                 let frame = self.currentFrame()
@@ -369,8 +406,12 @@ final class PlayerEngine: ObservableObject {
                     return
                 }
                 self.currentTime = Double(frame) / self.sampleRate
+                self.fillClicks()
             }
         }
+        // ホイールでBPMを回している間（スクロール中）も止まらないように .common で動かす
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     private func stopTimer() {
