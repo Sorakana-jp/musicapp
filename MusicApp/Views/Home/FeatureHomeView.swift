@@ -17,7 +17,8 @@ struct FeatureHomeView: View {
                             NavigationLink(value: feature) {
                                 FeatureRow(feature: feature)
                             }
-                            .disabled(model.source == nil)
+                            // メトロノームは音源がなくても使える（クリックだけ）
+                            .disabled(model.source == nil && feature != .metronome)
                         } else {
                             FeatureRow(feature: feature)
                                 .foregroundStyle(.secondary)
@@ -34,12 +35,13 @@ struct FeatureHomeView: View {
 
     @ViewBuilder
     private func destination(for feature: Feature) -> some View {
-        if let source = model.source {
+        if feature == .metronome {
+            MetronomeView(source: model.source)
+        } else if let source = model.source {
             switch feature {
             case .stems: SeparationView(source: source, mode: .stems, separation: model.separation)
             case .karaoke: SeparationView(source: source, mode: .karaoke, separation: model.separation)
             case .harmony: SeparationView(source: source, mode: .harmony, separation: model.separation)
-            case .metronome: MetronomeView(source: source)
             case .silenceCut: SilenceCutView(source: source)
             case .keyBPM: KeyBPMView(source: source)
             case .vocalRange: VocalRangeView(source: source, separation: model.separation)

@@ -3,6 +3,8 @@ import SwiftUI
 /// メトロノームの操作（再生バーのポップアップと、メトロノーム画面で共通）
 struct MetronomeControls: View {
     @ObservedObject var player: PlayerEngine
+    /// 曲なし（練習タブで音源を読み込んでいないとき）
+    var free = false
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
@@ -37,12 +39,21 @@ struct MetronomeControls: View {
                 RoundButton(systemName: "minus") { stepBPM(-1) }
                     .disabled(player.metronome.bpm <= 30)
                 Spacer(minLength: 8)
-                BPMValueButton(value: $player.metronome.bpm, isAnalyzing: model.isAnalyzing)
+                BPMValueButton(value: $player.metronome.bpm, isAnalyzing: !free && model.isAnalyzing)
                 Spacer(minLength: 8)
                 RoundButton(systemName: "plus") { stepBPM(1) }
                     .disabled(player.metronome.bpm >= 300)
             }
 
+            if free {
+                // 曲なし：まとめて上げ下げ
+                HStack(spacing: 10) {
+                    ForEach([-10, -5, 5, 10], id: \.self) { delta in
+                        PillButton(title: delta > 0 ? "+\(delta)" : "\(delta)") { addBPM(delta) }
+                            .disabled(delta < 0 ? player.metronome.bpm <= 30 : player.metronome.bpm >= 300)
+                    }
+                }
+            } else {
             // 倍・半テンポの検出ずれ補正と推定値に戻す
             HStack(spacing: 10) {
                 PillButton(title: "½×") { player.metronome.bpm /= 2 }
@@ -55,6 +66,7 @@ struct MetronomeControls: View {
                     }
                     .disabled(player.metronome.bpm == analysis.bpm)
                 }
+            }
             }
         }
     }
@@ -86,7 +98,8 @@ struct MetronomeControls: View {
                     .accessibilityLabel("アクセントを1拍進める")
             }
 
-            // 拍の位置そのものが合わないとき：クリック全体を半拍ずらす
+            // 拍の位置そのものが合わないとき：クリック全体を半拍ずらす（曲なしでは不要）
+            if !free {
             HStack {
                 Text("拍を半拍ずらす")
                     .font(.subheadline)
@@ -95,6 +108,7 @@ struct MetronomeControls: View {
                     .labelsHidden()
             }
             .padding(.top, 4)
+            }
         }
     }
 
@@ -117,6 +131,10 @@ struct MetronomeControls: View {
         let value = player.metronome.bpm
         let next = direction > 0 ? floor(value) + 1 : ceil(value) - 1
         player.metronome.bpm = min(max(next, 30), 300)
+    }
+
+    private func addBPM(_ delta: Int) {
+        player.metronome.bpm = min(max((player.metronome.bpm + Double(delta)).rounded(), 30), 300)
     }
 
     private func shiftAccent(_ delta: Int) {
@@ -199,13 +217,18 @@ private struct PillButton: View {
 /// メトロノーム画面用
 struct MetronomeSettingsSection: View {
     @ObservedObject var player: PlayerEngine
+    var free = false
 
     var body: some View {
         Section {
-            MetronomeControls(player: player)
+            MetronomeControls(player: player, free: free)
                 .padding(.vertical, 10)
         } footer: {
+            if free {
+                Text("音源を読み込んでいないので、クリックだけを鳴らします。音源を読み込むと曲に合わせて鳴らせます")
+            } else {
             Text("曲の最初の音を1拍目にしてクリックを鳴らします。アクセント（高い音）が曲の1拍目とずれるときはアクセントの位置を、クリック自体が曲の拍の裏で鳴るときは「拍を半拍ずらす」を使ってください。再生バーのメトロノームボタンはタップでオン/オフ、長押しでこの設定を開きます")
+            }
         }
     }
 }

@@ -125,13 +125,48 @@ final class PlayerEngine: ObservableObject {
         isLoaded = true
     }
 
+    /// 曲なしでクリックだけ鳴らす（練習タブのメトロノームを音源なしで使うとき）。
+    /// 長さは 30 分で、最後まで行ったら頭に戻って鳴り続ける
+    func loadFree(duration seconds: Double = 1800) throws {
+        stopNodes()
+        stopTimer()
+        engine.stop()
+        isPlaying = false
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        let format = AudioLoader.targetFormat
+        for player in players { engine.detach(player) }
+        players = []
+        files = []
+        sampleRate = format.sampleRate
+        length = AVAudioFramePosition(seconds * sampleRate)
+        accentClick = ClickGenerator.buffer(format: format, accent: true)
+        normalClick = ClickGenerator.buffer(format: format, accent: false)
+
+        engine.connect(clickNode, to: submix, format: format)
+        engine.connect(submix, to: timePitch, format: format)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        try engine.start()
+
+        updateClickVolume()
+        duration = seconds
+        startFrame = 0
+        currentTime = 0
+        loadedURLs = []
+        isLoaded = true
+    }
+
+    /// 再生位置を測るノード（曲がないときはクリックのノード）
+    private var timeNode: AVAudioPlayerNode { players.first ?? clickNode }
+
     func setTrackVolume(_ index: Int, _ volume: Float) {
         guard players.indices.contains(index) else { return }
         players[index].volume = volume
     }
 
     func teardown() {
-        if isLoaded { Self.resumeFrames[loadedURLs] = isPlaying ? currentFrame() : startFrame }
+        if isLoaded, !loadedURLs.isEmpty { Self.resumeFrames[loadedURLs] = isPlaying ? currentFrame() : startFrame }
         watchdog?.cancel()
         watchdog = nil
         stopNodes()
@@ -176,7 +211,7 @@ final class PlayerEngine: ObservableObject {
         watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
             guard let self, !Task.isCancelled, self.isPlaying, self.generation == gen else { return }
-            let rendering = self.players.first?.lastRenderTime.map { $0.isSampleTimeValid } ?? false
+            let rendering = self.timeNode.lastRenderTime.map { $0.isSampleTimeValid } ?? false
             if !rendering || self.currentFrame() == self.startFrame {
                 self.restartEngine()
             }
@@ -259,8 +294,8 @@ final class PlayerEngine: ObservableObject {
 
     /// 曲は止めずに、メトロノームのクリックだけを予約し直す
     private func rescheduleClicks() {
-        guard let player = players.first,
-              let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
+        let player = timeNode
+        guard let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
               let playerTime = player.playerTime(forNodeTime: nodeTime) else {
             seek(to: Double(currentFrame()) / sampleRate)
             return
@@ -316,8 +351,8 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func currentFrame() -> AVAudioFramePosition {
-        guard let player = players.first,
-              let nodeTime = player.lastRenderTime,
+        let player = timeNode
+        guard let nodeTime = player.lastRenderTime,
               let playerTime = player.playerTime(forNodeTime: nodeTime) else { return startFrame }
         return min(startFrame + max(0, playerTime.sampleTime), length)
     }
@@ -327,7 +362,13 @@ final class PlayerEngine: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isPlaying else { return }
-                self.currentTime = Double(self.currentFrame()) / self.sampleRate
+                let frame = self.currentFrame()
+                // 曲なしのときは終わりまで来たら頭から鳴らし続ける
+                if self.players.isEmpty && frame >= self.length {
+                    self.seek(to: 0)
+                    return
+                }
+                self.currentTime = Double(frame) / self.sampleRate
             }
         }
     }

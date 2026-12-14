@@ -3,11 +3,32 @@ import SwiftUI
 /// 全機能共通の再生プレイヤー
 struct PlayerBar: View {
     @ObservedObject var player: PlayerEngine
+    /// 曲なしのメトロノーム：再生・停止だけ
+    var playOnly = false
     @EnvironmentObject private var model: AppModel
     @State private var scrubTime: Double?
     @State private var showMetronome = false
 
     var body: some View {
+        if playOnly { playOnlyBar } else { fullBar }
+    }
+
+    private var playOnlyBar: some View {
+        Button { player.togglePlay() } label: {
+            Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                .font(.system(size: 52))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(.regularMaterial)
+        .opacity(player.isLoaded ? 1 : 0.5)
+        .disabled(!player.isLoaded)
+        .accessibilityLabel(player.isPlaying ? "停止" : "再生")
+    }
+
+    private var fullBar: some View {
         VStack(spacing: 6) {
             Slider(
                 value: Binding(get: { scrubTime ?? player.currentTime }, set: { scrubTime = $0 }),
