@@ -54,7 +54,7 @@ struct SeparationView: View {
         .onChange(of: volumes) { applyGains() }
         .onChange(of: muted) { applyGains() }
         .onChange(of: soloed) { applyGains() }
-        .onChange(of: adjustment) { player.apply(adjustment); mixURL = nil }
+        .onChange(of: adjustment) { player.apply(adjustment, analysis: model.analysis); mixURL = nil }
     }
 
     // MARK: - パート選択
@@ -293,7 +293,7 @@ struct SeparationView: View {
             }
             applyGains()
         }
-        player.apply(adjustment)
+        player.apply(adjustment, analysis: model.analysis)
     }
 
     private func exportMix(_ output: SeparationOutput) async {
@@ -305,11 +305,12 @@ struct SeparationView: View {
         let adj = adjustment
         let url = FileStore.exportURL(base: source.name, suffix: mode == .karaoke ? "karaoke_mix" : "\(mode.rawValue)_mix",
                                       ext: adj.isActive ? "wav" : format.rawValue)
+        let rate = adj.rate(for: model.analysis)
         do {
             try await Task.detached(priority: .userInitiated) {
                 if adj.isActive {
                     try OfflineRenderer.render(tracks: urls, gains: g, semitones: Float(adj.semitones),
-                                               rate: adj.rate, clicks: nil, to: url)
+                                               rate: rate, clicks: nil, to: url)
                 } else {
                     try MixExporter.export(tracks: urls, gains: g, format: format, to: url)
                 }

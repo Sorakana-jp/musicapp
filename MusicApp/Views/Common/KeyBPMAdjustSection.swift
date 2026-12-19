@@ -1,11 +1,20 @@
 import SwiftUI
 
 /// キー・BPMの一時的な調整（移調・テンポ）。±0・等倍なら何もしない
+/// bpm は「変更後の実際のBPM」を直接持つ（分析結果のBPMとの比から rate を求める）。
+/// rate を直接の状態にすると、表示用に行き来する計算で端数が出て±ボタンの変化量がずれるため
 struct KeyBPMAdjustment: Equatable {
     var semitones = 0
-    var rate: Float = 1
+    /// nil は「変更していない」（分析結果のBPMをそのまま使う）
+    var bpm: Double?
 
-    var isActive: Bool { semitones != 0 || rate != 1 }
+    var isActive: Bool { semitones != 0 || bpm != nil }
+
+    /// PlayerEngine に渡す再生速度の倍率
+    func rate(for analysis: AnalysisResult?) -> Float {
+        guard let analysis, let bpm, analysis.bpm > 0 else { return 1 }
+        return Float(bpm / analysis.bpm)
+    }
 }
 
 /// 分離・ハモリ分離・伴奏分離・カウント挿入の各画面に置く、折りたたみ式のキー・BPM調整
@@ -40,8 +49,8 @@ struct KeyBPMAdjustSection: View {
                 }
                 if let analysis {
                     LabeledContent("変更後のキー", value: analysis.key.transposed(by: adjustment.semitones).displayName)
-                    BPMControl(title: "BPM", value: rateBinding(analysis), range: tempoRange(analysis))
-                    LabeledContent("速度", value: String(format: "%.0f%%", Double(adjustment.rate) * 100))
+                    BPMControl(title: "BPM", value: bpmBinding(analysis), range: tempoRange(analysis))
+                    LabeledContent("速度", value: String(format: "%.0f%%", Double(adjustment.rate(for: analysis)) * 100))
                 }
                 if adjustment.isActive {
                     Button("元に戻す", role: .destructive) { adjustment = KeyBPMAdjustment() }
@@ -57,14 +66,14 @@ struct KeyBPMAdjustSection: View {
     private var summary: String {
         var parts: [String] = []
         if adjustment.semitones != 0 { parts.append(String(format: "%+d", adjustment.semitones)) }
-        if adjustment.rate != 1 { parts.append(String(format: "%.0f%%", Double(adjustment.rate) * 100)) }
+        if let bpm = adjustment.bpm { parts.append(String(format: "%.0f BPM", bpm)) }
         return parts.joined(separator: " / ")
     }
 
-    private func rateBinding(_ analysis: AnalysisResult) -> Binding<Double> {
+    private func bpmBinding(_ analysis: AnalysisResult) -> Binding<Double> {
         Binding(
-            get: { analysis.bpm * Double(adjustment.rate) },
-            set: { adjustment.rate = Float($0 / analysis.bpm) }
+            get: { adjustment.bpm ?? analysis.bpm },
+            set: { adjustment.bpm = $0 == analysis.bpm ? nil : $0 }
         )
     }
 
@@ -77,8 +86,8 @@ struct KeyBPMAdjustSection: View {
 
 extension PlayerEngine {
     /// キー・BPM調整を再生に反映する
-    func apply(_ adjustment: KeyBPMAdjustment) {
+    func apply(_ adjustment: KeyBPMAdjustment, analysis: AnalysisResult?) {
         pitchSemitones = Float(adjustment.semitones)
-        rate = adjustment.rate
+        rate = adjustment.rate(for: analysis)
     }
 }

@@ -109,12 +109,12 @@ struct SilenceCutView: View {
             }
         }
         .onDisappear { player.teardown() }
-        .onChange(of: adjustment) { player.apply(adjustment); adjustedURL = nil }
+        .onChange(of: adjustment) { player.apply(adjustment, analysis: model.analysis); adjustedURL = nil }
     }
 
     private func load(_ url: URL) {
         do { try player.load(url: url) } catch { model.errorMessage = error.localizedDescription }
-        player.apply(adjustment)
+        player.apply(adjustment, analysis: model.analysis)
     }
 
     private func exportAdjusted(_ result: SilenceCutResult) async {
@@ -122,11 +122,12 @@ struct SilenceCutView: View {
         defer { isExportingAdjusted = false }
         let url = result.url, name = source.name
         let adj = adjustment
-        let suffix = String(format: "count_key%+d_bpm%.0f", adj.semitones, Double(adj.rate) * 100)
+        let suffix = String(format: "count_key%+d_bpm%.0f", adj.semitones, adj.bpm ?? model.analysis?.bpm ?? 0)
         let output = FileStore.exportURL(base: name, suffix: suffix, ext: "wav")
+        let rate = adj.rate(for: model.analysis)
         do {
             try await Task.detached(priority: .userInitiated) {
-                try OfflineRenderer.render(source: url, semitones: Float(adj.semitones), rate: adj.rate,
+                try OfflineRenderer.render(source: url, semitones: Float(adj.semitones), rate: rate,
                                            clicks: nil, to: output)
             }.value
             adjustedURL = output
