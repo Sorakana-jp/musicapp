@@ -16,6 +16,7 @@ struct SeparationView: View {
     @State private var mixFormat: MixFormat = .wav
     @State private var mixURL: URL?
     @State private var isExporting = false
+    @State private var adjustment = KeyBPMAdjustment()
 
     private var output: SeparationOutput? { separation.output(for: mode, source: source) }
 
@@ -24,6 +25,7 @@ struct SeparationView: View {
             if let output, !separation.isRunning(mode) {
                 if mode == .harmony { harmonySection(output.harmony) }
                 mixerSection(output)
+                KeyBPMAdjustSection(adjustment: $adjustment, analysis: model.analysis)
                 exportSection(output)
             } else {
                 // パート選択は分離前だけ表示し、実行したら隠す
@@ -52,6 +54,7 @@ struct SeparationView: View {
         .onChange(of: volumes) { applyGains() }
         .onChange(of: muted) { applyGains() }
         .onChange(of: soloed) { applyGains() }
+        .onChange(of: adjustment) { player.apply(adjustment); mixURL = nil }
     }
 
     // MARK: - パート選択
@@ -290,6 +293,7 @@ struct SeparationView: View {
             }
             applyGains()
         }
+        player.apply(adjustment)
     }
 
     private func exportMix(_ output: SeparationOutput) async {
@@ -298,11 +302,17 @@ struct SeparationView: View {
         let urls = output.tracks.map(\.url)
         let g = gains()
         let format = mixFormat
+        let adj = adjustment
         let url = FileStore.exportURL(base: source.name, suffix: mode == .karaoke ? "karaoke_mix" : "\(mode.rawValue)_mix",
-                                      ext: format.rawValue)
+                                      ext: adj.isActive ? "wav" : format.rawValue)
         do {
             try await Task.detached(priority: .userInitiated) {
-                try MixExporter.export(tracks: urls, gains: g, format: format, to: url)
+                if adj.isActive {
+                    try OfflineRenderer.render(tracks: urls, gains: g, semitones: Float(adj.semitones),
+                                               rate: adj.rate, clicks: nil, to: url)
+                } else {
+                    try MixExporter.export(tracks: urls, gains: g, format: format, to: url)
+                }
             }.value
             mixURL = url
         } catch {

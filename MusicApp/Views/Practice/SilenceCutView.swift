@@ -11,6 +11,9 @@ struct SilenceCutView: View {
     /// 結果は曲ごとに履歴へ残すので、画面ではなく AppModel が持つ
     private var result: SilenceCutResult? { model.silenceCut }
     @State private var isProcessing = false
+    @State private var adjustment = KeyBPMAdjustment()
+    @State private var isExportingAdjusted = false
+    @State private var adjustedURL: URL?
 
     var body: some View {
         Form {
@@ -66,6 +69,26 @@ struct SilenceCutView: View {
                         Label("WAVを共有・保存", systemImage: "square.and.arrow.up")
                     }
                 }
+                KeyBPMAdjustSection(adjustment: $adjustment, analysis: model.analysis)
+                if adjustment.isActive {
+                    Section {
+                        Button {
+                            Task { await exportAdjusted(result) }
+                        } label: {
+                            HStack {
+                                Label("調整後をWAVで書き出す", systemImage: "waveform.badge.plus")
+                                Spacer()
+                                if isExportingAdjusted { ProgressView() }
+                            }
+                        }
+                        .disabled(isExportingAdjusted)
+                        if let adjustedURL {
+                            ShareLink(item: adjustedURL) {
+                                Label("共有・保存", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
+                }
             }
         }
         .navigationTitle("カウント挿入")
@@ -86,10 +109,30 @@ struct SilenceCutView: View {
             }
         }
         .onDisappear { player.teardown() }
+        .onChange(of: adjustment) { player.apply(adjustment); adjustedURL = nil }
     }
 
     private func load(_ url: URL) {
         do { try player.load(url: url) } catch { model.errorMessage = error.localizedDescription }
+        player.apply(adjustment)
+    }
+
+    private func exportAdjusted(_ result: SilenceCutResult) async {
+        isExportingAdjusted = true
+        defer { isExportingAdjusted = false }
+        let url = result.url, name = source.name
+        let adj = adjustment
+        let suffix = String(format: "count_key%+d_bpm%.0f", adj.semitones, Double(adj.rate) * 100)
+        let output = FileStore.exportURL(base: name, suffix: suffix, ext: "wav")
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try OfflineRenderer.render(source: url, semitones: Float(adj.semitones), rate: adj.rate,
+                                           clicks: nil, to: output)
+            }.value
+            adjustedURL = output
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
     }
 
     private func process() async {

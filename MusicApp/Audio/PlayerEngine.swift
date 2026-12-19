@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import UIKit
 
 /// メトロノーム設定（bpm は元音源のテンポ基準、baseOffset = 曲の最初の音の位置・秒）
 /// 無音カット・カウントと同じく、曲の最初の音を1拍目としてクリックを並べる
@@ -18,7 +19,9 @@ struct MetronomeConfig: Equatable {
 /// 全機能共通の再生エンジン（複数トラック同時再生・キー/テンポ変更・メトロノーム）
 @MainActor
 final class PlayerEngine: ObservableObject {
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet { Self.updateIdleTimer(wasPlaying: oldValue, isPlaying: isPlaying) }
+    }
     @Published private(set) var isLoaded = false
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
@@ -424,4 +427,16 @@ final class PlayerEngine: ObservableObject {
         timer?.invalidate()
         timer = nil
     }
+
+    // MARK: - スリープ防止（どれか1つでも再生中ならスリープしない）
+
+    private static var playingCount = 0
+
+    private static func updateIdleTimer(wasPlaying: Bool, isPlaying: Bool) {
+        guard wasPlaying != isPlaying else { return }
+        playingCount += isPlaying ? 1 : -1
+        playingCount = max(0, playingCount)
+        UIApplication.shared.isIdleTimerDisabled = playingCount > 0
+    }
+    // teardown() が isPlaying = false を設定するので、画面が閉じるときはそこでカウントが戻る
 }

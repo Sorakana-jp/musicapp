@@ -21,17 +21,28 @@ enum WAVSettings {
 
 /// キー・テンポ変更（＋メトロノーム）を適用して WAV に書き出す
 enum OfflineRenderer {
+    /// 単一トラック（キー・BPM画面、カウント挿入）
     static func render(source: URL, semitones: Float, rate: Float,
                        clicks: ClickSchedule?, to outputURL: URL) throws {
-        let file = try AVAudioFile(forReading: source)
-        let format = file.processingFormat
+        try render(tracks: [source], gains: [1], semitones: semitones, rate: rate, clicks: clicks, to: outputURL)
+    }
+
+    /// 複数トラックを合成しつつ、キー・テンポ変更を適用して書き出す（分離のミックス書き出し用）
+    static func render(tracks: [URL], gains: [Float], semitones: Float, rate: Float,
+                       clicks: ClickSchedule?, to outputURL: URL) throws {
+        let files = try tracks.map { try AVAudioFile(forReading: $0) }
+        guard let first = files.first else { throw RenderError.failed }
+        let format = first.processingFormat
         let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
+        let players = files.map { _ in AVAudioPlayerNode() }
         let clickNode = AVAudioPlayerNode()
         let submix = AVAudioMixerNode()
         let timePitch = AVAudioUnitTimePitch()
-        for node in [player, clickNode, submix, timePitch] as [AVAudioNode] { engine.attach(node) }
-        engine.connect(player, to: submix, format: format)
+        for node in players + [clickNode, submix, timePitch] as [AVAudioNode] { engine.attach(node) }
+        for (player, gain) in zip(players, gains) {
+            engine.connect(player, to: submix, format: format)
+            player.volume = gain
+        }
         engine.connect(clickNode, to: submix, format: format)
         engine.connect(submix, to: timePitch, format: format)
         engine.connect(timePitch, to: engine.mainMixerNode, format: format)
@@ -40,8 +51,9 @@ enum OfflineRenderer {
         timePitch.pitch = semitones * 100
         timePitch.rate = rate
 
-        player.scheduleFile(file, at: nil)
-        let duration = Double(file.length) / format.sampleRate
+        for (player, file) in zip(players, files) { player.scheduleFile(file, at: nil) }
+        let longest = files.map(\.length).max() ?? 0
+        let duration = Double(longest) / format.sampleRate
         if let clicks,
            let accent = ClickGenerator.buffer(format: format, accent: true),
            let normal = ClickGenerator.buffer(format: format, accent: false) {
@@ -50,7 +62,7 @@ enum OfflineRenderer {
         }
 
         try engine.start()
-        player.play()
+        for player in players { player.play() }
         clickNode.play()
 
         let output = try AVAudioFile(forWriting: outputURL,
@@ -61,7 +73,8 @@ enum OfflineRenderer {
                                             frameCapacity: engine.manualRenderingMaximumFrameCount) else {
             throw RenderError.failed
         }
-        let total = AVAudioFramePosition(Double(file.length) / Double(rate))
+        // キー・テンポ変更後の長さに合わせて書き出す長さを決める（rate が速いほど短くなる）
+        let total = AVAudioFramePosition(Double(longest) / Double(rate))
         while engine.manualRenderingSampleTime < total {
             let remaining = total - engine.manualRenderingSampleTime
             let frames = min(AVAudioFrameCount(remaining), buffer.frameCapacity)
@@ -72,7 +85,7 @@ enum OfflineRenderer {
             default: continue
             }
         }
-        player.stop()
+        for player in players { player.stop() }
         clickNode.stop()
         engine.stop()
     }
