@@ -17,6 +17,13 @@
 
 各タブ: 音源を読み込む → 機能を選ぶ → 実行 → 結果画面（共通プレイヤー）
 
+## ビルド
+```
+builder ios build --unsigned              # 署名なしでIPAをdist/に出力(動作確認用)
+builder ios build --profile development   # developmentプロファイルで署名ビルド
+builder ios build --profile development --distribute
+```
+
 ## マイルストーン
 
 | # | 内容 | 状態 |
