@@ -1,5 +1,22 @@
 import Foundation
 
+/// 1つの分離（モード）のミキサー・キーBPM調整の保存値
+struct SavedMixerState: Codable, Equatable {
+    /// パートの並び順ごとの音量（0〜1、スライダーの位置）
+    var volumes: [Float] = []
+    /// ミュートしたパートの番号
+    var muted: [Int] = []
+    /// ソロにしたパートの番号
+    var soloed: [Int] = []
+    var semitones: Int = 0
+    /// 調整後の実際のBPM（nil = 調整していない）
+    var bpm: Double?
+
+    var isDefault: Bool {
+        volumes.isEmpty && muted.isEmpty && soloed.isEmpty && semitones == 0 && bpm == nil
+    }
+}
+
 /// カウント挿入の結果（音声は count.m4a）
 struct SavedSilenceCut: Codable {
     var file: String
@@ -28,6 +45,8 @@ struct HistoryEntry: Codable, Identifiable {
     /// 実行した分離（モード → 選んだパート）。Other / Instrumental は保存せず、開くときに作る
     var modes: [String: [String]] = [:]
     var silenceCut: SavedSilenceCut?
+    /// モードごとのミキサー・キーBPM調整（例: "stems", "karaoke", "harmony"）
+    var mixerStates: [String: SavedMixerState] = [:]
 }
 
 /// 音声は AAC 128kbps（4分の曲で1トラック約4MB）
@@ -117,6 +136,14 @@ final class HistoryStore: ObservableObject {
                     $0.harmonyQuality = quality.rawValue
                 }
             }
+        }
+    }
+
+    /// ミキサー・キーBPM調整を保存する（実行し直したら上書き。既定値のままなら保存しない＝容量を使わない）
+    func saveMixerState(_ state: SavedMixerState, mode: SeparationMode, id: UUID) {
+        guard entry(id) != nil else { return }
+        update(id) { entry in
+            entry.mixerStates[mode.rawValue] = state.isDefault ? nil : state
         }
     }
 

@@ -54,7 +54,7 @@ struct SeparationView: View {
         .onChange(of: volumes) { applyGains() }
         .onChange(of: muted) { applyGains() }
         .onChange(of: soloed) { applyGains() }
-        .onChange(of: adjustment) { player.apply(adjustment, analysis: model.analysis); mixURL = nil }
+        .onChange(of: adjustment) { player.apply(adjustment, analysis: model.analysis); mixURL = nil; saveMixerState() }
     }
 
     // MARK: - パート選択
@@ -276,6 +276,7 @@ struct SeparationView: View {
     private func applyGains() {
         for (index, gain) in gains().enumerated() { player.setTrackVolume(index, gain) }
         mixURL = nil
+        saveMixerState()
     }
 
     private func loadPlayer() {
@@ -291,9 +292,23 @@ struct SeparationView: View {
                 muted = []
                 soloed = []
             }
+            // 履歴から復元したミキサー・キーBPM調整があれば読み込む（パート構成が同じときだけ）
+            if let saved = model.takeRestoredMixerState(mode: mode), saved.volumes.count == output.tracks.count {
+                volumes = saved.volumes
+                muted = Set(saved.muted)
+                soloed = Set(saved.soloed)
+                adjustment = KeyBPMAdjustment(semitones: saved.semitones, bpm: saved.bpm)
+            }
             applyGains()
         }
         player.apply(adjustment, analysis: model.analysis)
+    }
+
+    private func saveMixerState() {
+        guard let output, volumes.count == output.tracks.count else { return }
+        let state = SavedMixerState(volumes: volumes, muted: Array(muted), soloed: Array(soloed),
+                                    semitones: adjustment.semitones, bpm: adjustment.bpm)
+        model.history.saveMixerState(state, mode: mode, id: source.id)
     }
 
     private func exportMix(_ output: SeparationOutput) async {
