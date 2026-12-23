@@ -22,7 +22,7 @@ struct MetronomeView: View {
                 player.configureMetronome(bpm: 100, baseOffset: 0)
                 return
             }
-            do { try player.load(url: source.url) } catch { model.errorMessage = error.localizedDescription }
+            do { try player.load(url: source.url, title: source.name) } catch { model.errorMessage = error.localizedDescription }
             if let analysis = await model.ensureAnalysis() {
                 player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
             }

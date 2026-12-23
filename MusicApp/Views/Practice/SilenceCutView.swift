@@ -113,7 +113,7 @@ struct SilenceCutView: View {
     }
 
     private func load(_ url: URL) {
-        do { try player.load(url: url) } catch { model.errorMessage = error.localizedDescription }
+        do { try player.load(url: url, title: source.name) } catch { model.errorMessage = error.localizedDescription }
         player.apply(adjustment, analysis: model.analysis)
     }
 

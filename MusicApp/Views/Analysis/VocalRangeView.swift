@@ -141,7 +141,7 @@ struct VocalRangeView: View {
     }
 
     private func loadPlayer(_ url: URL) {
-        do { try player.load(url: url) } catch { model.errorMessage = error.localizedDescription }
+        do { try player.load(url: url, title: source.name) } catch { model.errorMessage = error.localizedDescription }
         if let analysis = model.analysis {
             player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
         }

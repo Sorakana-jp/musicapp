@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import UIKit
+import MediaPlayer
 
 /// メトロノーム設定（bpm は元音源のテンポ基準、baseOffset = 曲の最初の音の位置・秒）
 /// 無音カット・カウントと同じく、曲の最初の音を1拍目としてクリックを並べる
@@ -20,7 +21,10 @@ struct MetronomeConfig: Equatable {
 @MainActor
 final class PlayerEngine: ObservableObject {
     @Published private(set) var isPlaying = false {
-        didSet { Self.updateIdleTimer(wasPlaying: oldValue, isPlaying: isPlaying) }
+        didSet {
+            Self.updateIdleTimer(wasPlaying: oldValue, isPlaying: isPlaying)
+            updateNowPlayingInfo()
+        }
     }
     @Published private(set) var isLoaded = false
     @Published private(set) var currentTime: TimeInterval = 0
@@ -33,6 +37,8 @@ final class PlayerEngine: ObservableObject {
     @Published var metronome = MetronomeConfig() {
         didSet { if metronome != oldValue { applyMetronome() } }
     }
+    /// ロック画面・コントロールセンターに出す曲名（画面側が source.name を渡す）
+    var nowPlayingTitle: String?
 
     private let engine = AVAudioEngine()
     private let clickNode = AVAudioPlayerNode()
@@ -61,6 +67,7 @@ final class PlayerEngine: ObservableObject {
             engine.attach(node)
         }
         applyMetronome()
+        setupRemoteCommands()
         // 出力先の変更や割り込み（重い処理・他アプリ）でエンジンが止まったら立て直す
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
@@ -77,18 +84,51 @@ final class PlayerEngine: ObservableObject {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
+    // MARK: - ロック画面・コントロールセンター
+
+    private func setupRemoteCommands() {
+        let commands = MPRemoteCommandCenter.shared()
+        commands.playCommand.addTarget { [weak self] _ in self?.play(); return .success }
+        commands.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success }
+        commands.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success }
+        commands.skipForwardCommand.preferredIntervals = [5]
+        commands.skipForwardCommand.addTarget { [weak self] _ in self?.skip(5); return .success }
+        commands.skipBackwardCommand.preferredIntervals = [5]
+        commands.skipBackwardCommand.addTarget { [weak self] _ in self?.skip(-5); return .success }
+        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seek(to: event.positionTime)
+            return .success
+        }
+    }
+
+    /// 再生状態・位置・曲名をロック画面・コントロールセンターに反映する
+    private func updateNowPlayingInfo() {
+        guard isLoaded, nowPlayingTitle != nil else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [MPMediaItemPropertyTitle: nowPlayingTitle ?? ""]
+        info[MPMediaItemPropertyPlaybackDuration] = duration
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = isPlaying ? Double(currentFrame()) / sampleRate : currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(rate)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
     /// 解析結果からメトロノームの初期値を設定
     func configureMetronome(bpm: Double, baseOffset: Double) {
         metronome.bpm = bpm
         metronome.baseOffset = baseOffset
     }
 
-    func load(url: URL) throws {
-        try load(urls: [url])
+    func load(url: URL, title: String? = nil) throws {
+        try load(urls: [url], title: title)
     }
 
     /// 複数トラック（分離したパートなど）を同時再生用に読み込む
-    func load(urls: [URL]) throws {
+    func load(urls: [URL], title: String? = nil) throws {
+        if let title { nowPlayingTitle = title }
         // 同じ音を読み込み直すとき（タブを切り替えて戻ったときなど）は位置を引き継ぐ
         let resume = Self.resumeFrames[urls] ?? 0
         stopNodes()
@@ -126,6 +166,7 @@ final class PlayerEngine: ObservableObject {
         currentTime = Double(startFrame) / sampleRate
         loadedURLs = urls
         isLoaded = true
+        updateNowPlayingInfo()
     }
 
     /// 曲なしでクリックだけ鳴らす（練習タブのメトロノームを音源なしで使うとき）。
@@ -177,6 +218,8 @@ final class PlayerEngine: ObservableObject {
         engine.stop()
         isPlaying = false
         isLoaded = false
+        nowPlayingTitle = nil
+        updateNowPlayingInfo()
     }
 
     func togglePlay() { isPlaying ? pause() : play() }
@@ -265,6 +308,7 @@ final class PlayerEngine: ObservableObject {
         startFrame = min(AVAudioFramePosition(target * sampleRate), length)
         currentTime = Double(startFrame) / sampleRate
         if wasPlaying { play() } else { stopTimer() }
+        updateNowPlayingInfo()
     }
 
     func skip(_ delta: TimeInterval) {

@@ -282,7 +282,7 @@ struct SeparationView: View {
     private func loadPlayer() {
         let urls = output?.tracks.map(\.url) ?? [source.url]
         do {
-            try player.load(urls: urls)
+            try player.load(urls: urls, title: "\(source.name)（\(mode.title)）")
         } catch {
             model.errorMessage = error.localizedDescription
         }

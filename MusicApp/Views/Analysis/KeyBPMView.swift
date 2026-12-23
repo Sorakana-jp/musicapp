@@ -63,7 +63,7 @@ struct KeyBPMView: View {
         .navigationTitle("キー・BPM")
         .safeAreaInset(edge: .bottom) { PlayerBar(player: player) }
         .task {
-            do { try player.load(url: source.url) } catch { model.errorMessage = error.localizedDescription }
+            do { try player.load(url: source.url, title: source.name) } catch { model.errorMessage = error.localizedDescription }
             await analyze()
         }
         .onDisappear { player.teardown() }
