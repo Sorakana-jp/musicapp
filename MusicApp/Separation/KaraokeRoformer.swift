@@ -35,7 +35,10 @@ final class KaraokeRoformer: @unchecked Sendable {
 
     private let weights: [String: MLXArray]
     private let bands: [Int]
-    private let freqs: [Float]
+    private let bandEdges: [Int]
+    private let timeRotation: (MLXArray, MLXArray)
+    private let bandRotation: (MLXArray, MLXArray)
+    private let normalization: [Float]
     private let dft: RealDFT
     private let window: [Float]
 
@@ -53,12 +56,20 @@ final class KaraokeRoformer: @unchecked Sendable {
     private init(weights: [String: MLXArray]) throws {
         self.weights = weights
         bands = weights["freqs_per_band"]!.asType(.float32).asArray(Float.self).map { Int($0.rounded()) }
-        freqs = weights["rotary_freqs"]!.asType(.float32).asArray(Float.self)
+        let freqs = weights["rotary_freqs"]!.asType(.float32).asArray(Float.self)
         guard bands.count == 62, bands.reduce(0, +) == Self.nFFT / 2 + 1, freqs.count == Self.dimHead / 2 else {
             throw ModelError.invalidModel("band layout")
         }
+        // 末尾も8秒にゼロ埋めするので、全チャンクで同じ表を使える。
+        var edges: [Int] = []
+        var total = 0
+        for n in bands.dropLast() { total += n * 4; edges.append(total) }
+        bandEdges = edges
+        timeRotation = Self.rotaryTables(1 + Self.chunk / Self.hop, freqs: freqs)
+        bandRotation = Self.rotaryTables(bands.count, freqs: freqs)
         dft = try RealDFT(length: Self.nFFT)
         window = (0..<Self.nFFT).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(Self.nFFT))) }
+        normalization = HarmonyBuffers.normalization(window: window, length: Self.chunk, hop: Self.hop)
     }
 
     // MARK: - 分離（曲全体）
@@ -97,10 +108,12 @@ final class KaraokeRoformer: @unchecked Sendable {
 
         // 無音判定（高速のみ）：Demucs のボーカルで判断
         var vocalPeak: Float = 0
-        for channel in [left, right] {
-            var m: Float = 0
-            vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
-            vocalPeak = max(vocalPeak, m)
+        if quality == .fast {
+            for channel in [left, right] {
+                var m: Float = 0
+                vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
+                vocalPeak = max(vocalPeak, m)
+            }
         }
         let silence = vocalPeak * powf(10, Self.silenceDB / 20)
 
@@ -139,10 +152,7 @@ final class KaraokeRoformer: @unchecked Sendable {
 
             for c in 0..<2 {
                 let source = c == 0 ? mixL : mixR
-                for i in 0..<C {
-                    let j = start + i
-                    segment[c][i] = (j >= 0 && j < length) ? source[j] : 0
-                }
+                HarmonyBuffers.copyChunk(source, length: length, start: start, into: &segment[c])
             }
             let out = try separateChunk(segment)
             for c in 0..<2 {
@@ -184,7 +194,7 @@ final class KaraokeRoformer: @unchecked Sendable {
         var frame = [Float](repeating: 0, count: n)
         var re = [Float](repeating: 0, count: bins), im = re
         for s in 0..<2 {
-            let padded = Self.reflectPad(audio[s], pad: half)
+            let padded = HarmonyBuffers.reflectPad(audio[s], pad: half)
             padded.withUnsafeBufferPointer { p in
                 for t in 0..<frames {
                     vDSP_vmul(p.baseAddress! + t * hop, 1, window, 1, &frame, 1, vDSP_Length(n))
@@ -207,7 +217,6 @@ final class KaraokeRoformer: @unchecked Sendable {
         var outputs = [[Float]]()
         for s in 0..<2 {
             var acc = [Float](repeating: 0, count: length + n)
-            var wsum = [Float](repeating: 0, count: length + n)
             for t in 0..<frames {
                 let base = t * rows * 2
                 for f in 0..<bins {
@@ -222,28 +231,12 @@ final class KaraokeRoformer: @unchecked Sendable {
                 acc.withUnsafeMutableBufferPointer { a in
                     vDSP_vma(frame, 1, window, 1, a.baseAddress! + offset, 1, a.baseAddress! + offset, 1, vDSP_Length(n))
                 }
-                wsum.withUnsafeMutableBufferPointer { w in
-                    vDSP_vma(window, 1, window, 1, w.baseAddress! + offset, 1, w.baseAddress! + offset, 1, vDSP_Length(n))
-                }
             }
             var result = [Float](repeating: 0, count: length)
-            for i in 0..<length { result[i] = acc[i + half] / max(wsum[i + half], 1e-8) }
+            for i in 0..<length { result[i] = acc[i + half] / normalization[i] }
             outputs.append(result)
         }
         return outputs
-    }
-
-    /// numpy / torch の reflect と同じ（端の値は繰り返さない）
-    private static func reflectPad(_ x: [Float], pad: Int) -> [Float] {
-        let count = x.count
-        var out = [Float](repeating: 0, count: count + 2 * pad + nFFT)
-        let period = max(1, 2 * (count - 1))
-        for i in 0..<(count + 2 * pad) {
-            var j = ((i - pad) % period + period) % period
-            if j >= count { j = period - j }
-            out[i] = x[j]
-        }
-        return out
     }
 
     // MARK: - ネットワーク
@@ -259,7 +252,7 @@ final class KaraokeRoformer: @unchecked Sendable {
     }
 
     /// 回転位置埋め込み（隣り合う2要素を1組にして回す方式）。cos/sin は [長さ, 64]
-    private func rotaryTables(_ count: Int) -> (MLXArray, MLXArray) {
+    private static func rotaryTables(_ count: Int, freqs: [Float]) -> (MLXArray, MLXArray) {
         var c = [Float](repeating: 0, count: count * Self.dimHead), s = c
         for t in 0..<count {
             for j in 0..<(Self.dimHead / 2) {
@@ -317,12 +310,8 @@ final class KaraokeRoformer: @unchecked Sendable {
 
     /// x: [時間, 4100]（周波数×左右×実虚）→ 複素マスク（同じ並び）
     private func forward(_ x: MLXArray) -> MLXArray {
-        let frames = x.dim(0)
         // 1. 帯域ごとに 256 次元へ
-        var edges: [Int] = []
-        var total = 0
-        for n in bands.dropLast() { total += n * 4; edges.append(total) }
-        let segments = split(x, indices: edges, axis: -1)
+        let segments = split(x, indices: bandEdges, axis: -1)
         var features: [MLXArray] = []
         for (b, segment) in segments.enumerated() {
             features.append(matmul(rms(segment, w("bs\(b)_g")), w("bs\(b)_w")) + w("bs\(b)_b"))
@@ -330,8 +319,8 @@ final class KaraokeRoformer: @unchecked Sendable {
         var h = stacked(features, axis: 1)                                          // [T, 62, 256]
 
         // 2. 時間方向・周波数方向の Transformer
-        let (timeCos, timeSin) = rotaryTables(frames)
-        let (freqCos, freqSin) = rotaryTables(bands.count)
+        let (timeCos, timeSin) = timeRotation
+        let (freqCos, freqSin) = bandRotation
         for i in 0..<Self.depth {
             let byBand = h.transposed(1, 0, 2)                                      // [62, T, 256]
             h = block(byBand, "L\(i)_0", timeCos, timeSin).transposed(1, 0, 2)     // [T, 62, 256]
@@ -350,7 +339,6 @@ final class KaraokeRoformer: @unchecked Sendable {
             let halves = split(y, parts: 2, axis: -1)
             masks.append(halves[0] * sigmoid(halves[1]))
         }
-        _ = frames
         return concatenated(masks, axis: -1)
     }
 }
