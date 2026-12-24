@@ -53,7 +53,7 @@ enum Feature: String, Identifiable, Hashable {
         case .metronome: "曲にクリックを重ねる"
         case .silenceCut: "冒頭の無音を消してカウントを入れる"
         case .keyBPM: "推定・移調・テンポ変更"
-        case .vocalRange: "地声・裏声の最高音 / 最低音"
+        case .vocalRange: "地声・裏声の音域 / 高音の負担 / キー変更"
         }
     }
 

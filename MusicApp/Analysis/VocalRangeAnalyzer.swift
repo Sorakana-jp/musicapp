@@ -12,36 +12,45 @@ enum VocalRangeAnalyzer {
     private static let minMIDI = 36.0      // C2
     private static let maxMIDI = 90.0      // F#6
 
-    static func analyze(vocals url: URL, sourceID: UUID) throws -> VocalRangeResult {
+    static func analyze(vocals url: URL, sourceID: UUID, leadOnly: Bool = false) throws -> VocalRangeResult {
         let audio = try PCMReader.mono(url: url, sampleRate: SwiftF0.sampleRate)
         let f0 = try SwiftF0.detect(audio)
         let frames = cleanedPitch(f0)
         let runs = stableRuns(frames)
-        let scored = runs.map { run in (run, timbreScore(run, frames: frames, audio: audio)) }
+        let fft = FFTHelper(size: 2048)
+        let scored = runs.map { run in (run, timbreScore(run, frames: frames, audio: audio, fft: fft)) }
         let classified = classify(scored, frames: frames)
 
-        var chest: [Int] = [], falsetto: [Int] = []
+        var segments: [VocalProfile.Segment] = []
+        let frameMS = Int((SwiftF0.frameSeconds * 1000).rounded())
+        var chest: [Int: Int] = [:], falsetto: [Int: Int] = [:]
         var chestRuns: [Int: Int] = [:], falsettoRuns: [Int: Int] = [:]
         // 曲全体の音程のずれ（録音や歌い方で全体が数十セント低い/高いことがある）を推定して補正する
         let plateaus = classified.map { plateauPitch($0.0, frames) }
         let tuning = tuningOffset(plateaus)
 
-        var all: [Int] = [], allRuns: [Int: Int] = [:]
+        var all: [Int: Int] = [:], allRuns: [Int: Int] = [:]
+        var lowNotes = LowNoteEvidence()
         var voiced = 0, unknown = 0
         for ((run, kind), plateau) in zip(classified, plateaus) {
             // 区間の音は、しゃくり・語尾の下がりを除いた「安定して伸ばしている部分」の中央値から、
             // 曲全体の音程のずれを差し引いて1つに決める
             let note = Int((plateau - tuning).rounded())
-            let notes = [Int](repeating: note, count: run.count)
+            // 音域の端と声種は従来の単位で判定し、時間分布のみ細分化する。
+            let segment = VocalProfile.Segment(start: run[0] * frameMS, length: run.count * frameMS,
+                                               note: note, kind: kind)
+            let pitches = frames[run[0]..<(run[0] + run.count)]
+            lowNotes.observe(note, pitches: pitches, tuning: tuning)
+            segments.append(contentsOf: segment.subdivided(frames: pitches, tuning: tuning, frameMS: frameMS))
             voiced += run.count
-            all += notes
+            all[note, default: 0] += run.count
             allRuns[note, default: 0] += 1
             switch kind {
             case .chest:
-                chest += notes
+                chest[note, default: 0] += run.count
                 chestRuns[note, default: 0] += 1
             case .falsetto:
-                falsetto += notes
+                falsetto[note, default: 0] += run.count
                 falsettoRuns[note, default: 0] += 1
             case .unknown:
                 unknown += run.count
@@ -52,7 +61,10 @@ enum VocalRangeAnalyzer {
         let lowest = range(of: all, runs: allRuns)?.lowest
         let chestResult: NoteRange?
         if let chestRange {
-            chestResult = NoteRange(lowest: min(lowest ?? chestRange.lowest, chestRange.lowest), highest: chestRange.highest)
+            let initial = NoteRange(lowest: min(lowest ?? chestRange.lowest, chestRange.lowest),
+                                    highest: chestRange.highest)
+            let low = lowNotes.lowest(in: initial, runs: allRuns, chestRuns: chestRuns, counts: all)
+            chestResult = NoteRange(lowest: low, highest: chestRange.highest)
         } else {
             chestResult = nil
         }
@@ -61,7 +73,10 @@ enum VocalRangeAnalyzer {
             chest: chestResult,
             falsetto: range(of: falsetto, runs: falsettoRuns),
             voicedSeconds: Double(voiced) * SwiftF0.frameSeconds,
-            unknownRatio: voiced > 0 ? Double(unknown) / Double(voiced) : 0
+            unknownRatio: voiced > 0 ? Double(unknown) / Double(voiced) : 0,
+            profile: VocalProfile(segments: segments.sorted { $0.start < $1.start },
+                                  duration: Int(Double(audio.count) * 1000 / SwiftF0.sampleRate),
+                                  leadOnly: leadOnly)
         )
     }
 
@@ -148,7 +163,7 @@ enum VocalRangeAnalyzer {
         var runs: [[Int]] = []
         var current: [Int] = []
         func flush() {
-            if current.count >= 6 { runs.append(current) }
+            if current.count >= LowNoteEvidence.minimumFrames { runs.append(current) }
             current = []
         }
         for (t, m) in frames.enumerated() {
@@ -162,12 +177,11 @@ enum VocalRangeAnalyzer {
 
     // MARK: - 3. 地声・裏声
 
-    enum Kind { case chest, falsetto, unknown }
+    typealias Kind = VocalProfile.Kind
 
     /// 大きいほど裏声らしい（基音が強く、倍音が少ない）
-    private static func timbreScore(_ run: [Int], frames: [Double?], audio: [Float]) -> Double? {
-        let size = 2048
-        let fft = FFTHelper(size: size)
+    private static func timbreScore(_ run: [Int], frames: [Double?], audio: [Float], fft: FFTHelper) -> Double? {
+        let size = fft.size
         var power = [Float](repeating: 0, count: size / 2)
         let binHz = SwiftF0.sampleRate / Double(size)
         var scores: [Double] = []
@@ -216,19 +230,19 @@ enum VocalRangeAnalyzer {
             falsettoLimit = max(split.threshold + 1.5, 4)
         }
 
-        func pitch(_ run: [Int]) -> Double { medianPitch(run, frames) }
+        let pitches = valid.map { medianPitch($0.0, frames) }
 
         var labels: [Kind] = valid.map { _, s in s > falsettoLimit ? .falsetto : (s < chestLimit ? .chest : .unknown) }
 
         // 2. 換声点の推定
-        let chestPitches = zip(valid, labels).filter { $1 == .chest }.map { pitch($0.0.0) }.sorted()
-        let falsettoPitches = zip(valid, labels).filter { $1 == .falsetto }.map { pitch($0.0.0) }.sorted()
+        let chestPitches = zip(pitches, labels).filter { $1 == .chest }.map { $0.0 }.sorted()
+        let falsettoPitches = zip(pitches, labels).filter { $1 == .falsetto }.map { $0.0 }.sorted()
         if chestPitches.count >= 5 && falsettoPitches.count >= 3 {
             let chestTop = chestPitches[Int(Double(chestPitches.count - 1) * 0.9)]
             let falsettoBottom = falsettoPitches[Int(Double(falsettoPitches.count - 1) * 0.1)]
             let breakPoint = (chestTop + falsettoBottom) / 2
             for i in labels.indices {
-                let p = pitch(valid[i].0), s = valid[i].1
+                let p = pitches[i], s = valid[i].1
                 // 換声点より 4 半音以上低い声は地声（息っぽく小さい低音は倍音が少なく「裏声らしく」見えるため）
                 if p < breakPoint - 4 { labels[i] = .chest; continue }
                 // 換声点より低く、点数も中間なら地声
@@ -277,11 +291,8 @@ enum VocalRangeAnalyzer {
     /// - 音ごとの合計時間が約0.1秒以上
     /// - 最高音は2区間以上、または1区間で0.25秒以上歌われている
     /// - 最高音側は、となりの音から 4 半音以上離れた端の音を外れ値として除く
-    private static func range(of notes: [Int], runs: [Int: Int]) -> NoteRange? {
-        guard !notes.isEmpty else { return nil }
-        var counts: [Int: Int] = [:]
-        for note in notes { counts[note, default: 0] += 1 }
-        let minFrames = 6                                         // 約0.1秒
+    private static func range(of counts: [Int: Int], runs: [Int: Int]) -> NoteRange? {
+        let minFrames = LowNoteEvidence.minimumFrames
         let candidates = counts.filter { $0.value >= minFrames }.map(\.key).sorted()
         guard !candidates.isEmpty else { return nil }
 

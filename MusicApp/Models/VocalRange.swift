@@ -43,4 +43,36 @@ struct VocalRangeResult: Equatable, Codable {
     let voicedSeconds: Double
     /// 地声・裏声のどちらとも判定しなかった割合（0〜1）
     let unknownRatio: Double
+    var profile: VocalProfile? = nil  // 旧履歴では未集計
+}
+
+/// 区間全体の長さと、同じ半音にとどまった長さを区別する。
+struct LowNoteEvidence {
+    static let minimumFrames = 6  // SwiftF0 の 16 ms × 6
+    private var stable: Set<Int> = []
+
+    mutating func observe(_ note: Int, pitches: ArraySlice<Double?>, tuning: Double) {
+        guard !stable.contains(note) else { return }
+        var consecutive = 0
+        for pitch in pitches {
+            guard let pitch, Int((pitch - tuning).rounded()) == note else {
+                consecutive = 0
+                continue
+            }
+            consecutive += 1
+            if consecutive >= Self.minimumFrames {
+                stable.insert(note)
+                return
+            }
+        }
+    }
+
+    func lowest(in range: NoteRange, runs: [Int: Int], chestRuns: [Int: Int], counts: [Int: Int]) -> Int {
+        let low = range.lowest
+        // 単発の短い揺れだけを除く。半音上の地声が繰り返し確認できる場合に限定。
+        guard low < range.highest, runs[low] == 1, (counts[low] ?? 0) < 16,
+              !stable.contains(low), stable.contains(low + 1),
+              (chestRuns[low + 1] ?? 0) >= 2 else { return low }
+        return low + 1
+    }
 }

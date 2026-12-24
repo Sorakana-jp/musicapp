@@ -7,6 +7,7 @@ struct VocalRangeView: View {
     @ObservedObject var separation: SeparationController
     @StateObject private var player = PlayerEngine()
 
+    @State private var shift = 0
     @State private var task: Task<Void, Never>?
     @State private var isAnalyzingRange = false
 
@@ -19,8 +20,22 @@ struct VocalRangeView: View {
     var body: some View {
         Form {
             if let result, !isRunning {
-                rangeSection("地声", range: result.chest, icon: "person.wave.2", showLowest: true)
-                rangeSection("裏声", range: result.falsetto, icon: "wind", showLowest: false)
+                Section("キー変更") {
+                    Stepper(value: $shift, in: -12...12) {
+                        LabeledContent("移調", value: shift == 0 ? "原曲" : String(format: "%+d", shift))
+                    }
+                    if let analysis = model.analysis {
+                        LabeledContent("再生キー", value: analysis.key.transposed(by: shift).displayName)
+                    }
+                    if shift != 0 { Button("原曲キーに戻す") { shift = 0 } }
+                }
+                rangeSection("地声", range: result.chest, icon: "person.wave.2")
+                rangeSection("裏声", range: result.falsetto, icon: "wind")
+                if let profile = result.profile {
+                    VocalProfileSections(profile: profile, shift: shift) { player.seek(to: $0) }
+                } else {
+                    Section { Text("もう一度推定すると、メイン音域と高音の負担も表示されます。") }
+                }
                 infoSection(result)
             } else {
                 runSection
@@ -33,8 +48,9 @@ struct VocalRangeView: View {
         .task {
             if result != nil { loadPlayer(source.url) }
         }
+        .onChange(of: shift) { player.pitchSemitones = Float(shift) }
         .onDisappear {
-            task?.cancel()
+            cancelAnalysis()
             player.teardown()
         }
     }
@@ -53,9 +69,7 @@ struct VocalRangeView: View {
                     }
                 }
                 Button("キャンセル", role: .destructive) {
-                    task?.cancel()
-                    task = nil
-                    isAnalyzingRange = false
+                    cancelAnalysis()
                 }
             } else {
                 Button {
@@ -64,6 +78,7 @@ struct VocalRangeView: View {
                     Label("音域を推定", systemImage: "person.wave.2")
                 }
                 .disabled(separation.phase.isRunning)
+                leadButton
             }
         } footer: {
             if separation.phase.isRunning && !isRunning {
@@ -74,13 +89,20 @@ struct VocalRangeView: View {
         }
     }
 
+    @ViewBuilder private var leadButton: some View {
+        if let lead = separation.cachedLead(for: source) {
+            Button("分離済みのメインボーカルで推定") { start(lead: lead) }
+                .disabled(separation.phase.isRunning)
+        }
+    }
+
     // MARK: - 結果
 
-    private func rangeSection(_ title: String, range: NoteRange?, icon: String, showLowest: Bool) -> some View {
+    private func rangeSection(_ title: String, range: NoteRange?, icon: String) -> some View {
         Section {
             if let range {
-                NoteRow(label: "最高音", midi: range.highest)
-                if showLowest { NoteRow(label: "最低音", midi: range.lowest) }
+                NoteRow(label: "最高音", midi: range.highest + shift)
+                NoteRow(label: "最低音", midi: range.lowest + shift)
             } else {
                 Text("検出できませんでした").foregroundStyle(.secondary)
             }
@@ -92,42 +114,56 @@ struct VocalRangeView: View {
     private func infoSection(_ result: VocalRangeResult) -> some View {
         Section {
             if let analysis = model.analysis {
-                LabeledContent("キー", value: analysis.key.displayName)
+                LabeledContent("原曲キー", value: analysis.key.displayName)
                 LabeledContent("BPM", value: analysis.bpmText)
             } else if model.isAnalyzing {
                 HStack { ProgressView(); Text("キー・BPMを推定中…").padding(.leading, 8) }
             }
             LabeledContent("判定できなかった部分", value: String(format: "%.0f%%", result.unknownRatio * 100))
-            Button("もう一度推定する") {
-                model.setVocalRange(nil)
-                start()
-            }
-            .disabled(separation.phase.isRunning)
+            LabeledContent("推定対象", value: result.profile?.leadOnly == true ? "メインボーカル" : "ボーカル全体")
+            Button("ボーカル全体でもう一度推定する") { start() }
+                .disabled(separation.phase.isRunning)
+            leadButton
         } header: {
             Text("曲の情報")
         } footer: {
-            Text("地声・裏声は声の倍音の特徴から判定しています。どちらか判断できない部分や一瞬だけの音は除外しているため、実際の音域より狭く出ることがあります")
+            Text("地声・裏声は倍音からの推定です。地声最低音には声種不明の低音も考慮します。ハモリを拾う場合は、ハモリ分離の実行後にメインボーカルで再推定できます。移調時も声の分類は原曲のままです。")
         }
     }
 
     // MARK: - Helpers
 
-    private func start() {
+    private func cancelAnalysis() {
+        task?.cancel()
+        task = nil
+        isAnalyzingRange = false
+    }
+
+    private func start(lead: URL? = nil) {
         guard task == nil else { return }
+        player.pause()
         let source = self.source
         task = Task {
             defer {
-                task = nil
-                isAnalyzingRange = false
+                // キャンセル後に開始した別の推定の状態を消さない。
+                if !Task.isCancelled {
+                    task = nil
+                    isAnalyzingRange = false
+                }
             }
-            async let keyBPM: AnalysisResult? = model.ensureAnalysis()   // キー・BPM推定のみ（変更は不要）
+            async let keyBPM: AnalysisResult? = model.ensureAnalysis()
             do {
-                let vocals = try await separation.vocals(for: source)
+                let vocals: URL
+                if let lead {
+                    vocals = lead
+                } else {
+                    vocals = try await separation.vocals(for: source)
+                }
                 try Task.checkCancellation()
                 isAnalyzingRange = true
                 let id = source.id
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try VocalRangeAnalyzer.analyze(vocals: vocals, sourceID: id)
+                    try VocalRangeAnalyzer.analyze(vocals: vocals, sourceID: id, leadOnly: lead != nil)
                 }.value
                 try Task.checkCancellation()
                 model.setVocalRange(result)
@@ -142,6 +178,7 @@ struct VocalRangeView: View {
 
     private func loadPlayer(_ url: URL) {
         do { try player.load(url: url, title: source.name) } catch { model.errorMessage = error.localizedDescription }
+        player.pitchSemitones = Float(shift)
         if let analysis = model.analysis {
             player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
         }

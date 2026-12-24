@@ -107,6 +107,12 @@ final class SeparationController: ObservableObject {
         }
     }
 
+    func cachedLead(for source: AudioSource) -> URL? {
+        guard let vocalSplit, vocalSplit.sourceID == source.id,
+              FileManager.default.fileExists(atPath: vocalSplit.lead.path) else { return nil }
+        return vocalSplit.lead
+    }
+
     /// ボーカル音域推定用：ボーカルだけを取り出す（分離済みなら再分離しない）
     func vocals(for source: AudioSource) async throws -> URL {
         guard !phase.isRunning else { throw SeparationError.busy }
