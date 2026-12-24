@@ -10,6 +10,7 @@ struct SeparationView: View {
 
     @State private var parts: Set<String> = []
     @AppStorage("harmonyQuality") private var harmonyQuality: HarmonyQuality = .fast
+    @State private var masterPosition = SavedMixerState.unityPosition
     @State private var volumes: [Float] = []
     @State private var muted: Set<Int> = []
     @State private var soloed: Set<Int> = []
@@ -51,6 +52,7 @@ struct SeparationView: View {
         }
         .onDisappear { player.teardown() }
         .onChange(of: output?.tracks) { loadPlayer() }
+        .onChange(of: masterPosition) { applyGains() }
         .onChange(of: volumes) { applyGains() }
         .onChange(of: muted) { applyGains() }
         .onChange(of: soloed) { applyGains() }
@@ -166,8 +168,28 @@ struct SeparationView: View {
 
     // MARK: - ミキサー
 
+    private var masterRow: some View {
+        let gain = SavedMixerState.gain(position: masterPosition)
+        let level = gain == 0 ? "無音" : String(format: "%+.1f dB", 20 * log10(Double(gain)))
+        return VStack(spacing: 4) {
+            HStack {
+                Label("マスター", systemImage: "speaker.wave.2.fill")
+                Spacer()
+                Text(level).monospacedDigit()
+                Button("0 dB") { masterPosition = SavedMixerState.unityPosition }
+                    .buttonStyle(.borderless)
+                    .disabled(masterPosition == SavedMixerState.unityPosition)
+                    .accessibilityLabel("マスターを原音量に戻す")
+            }
+            Slider(value: $masterPosition, in: 0...1)
+                .accessibilityLabel("マスター音量")
+                .accessibilityValue(Text(level))
+        }
+    }
+
     private func mixerSection(_ output: SeparationOutput) -> some View {
         Section("ミキサー") {
+            masterRow
             ForEach(Array(output.tracks.enumerated()), id: \.element.id) { index, track in
                 // 1パート1行：アイコン（長押しで共有）／音量／S・M
                 HStack(spacing: 10) {
@@ -198,7 +220,8 @@ struct SeparationView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
             }
             Button("ミキサーをリセット", role: .destructive) {
-                volumes = Array(repeating: Self.unityPosition, count: output.tracks.count)
+                masterPosition = SavedMixerState.unityPosition
+                volumes = Array(repeating: SavedMixerState.unityPosition, count: output.tracks.count)
                 muted = []
                 soloed = []
             }
@@ -227,7 +250,7 @@ struct SeparationView: View {
         } header: {
             Text("書き出し")
         } footer: {
-            Text("各パートはアイコンを長押しするとWAVで保存・共有できます。ミックスは音量・S（ソロ）・M（ミュート）を反映します")
+            Text("各パートはアイコンを長押しするとWAVで保存・共有できます。ミックスにはマスター音量・各パートの音量・ソロ・ミュートが反映されます。音量を上げすぎると音が割れることがあります。")
         }
     }
 
@@ -249,7 +272,7 @@ struct SeparationView: View {
 
     private func volumeBinding(_ index: Int) -> Binding<Float> {
         Binding(
-            get: { volumes.indices.contains(index) ? volumes[index] : Self.unityPosition },
+            get: { volumes.indices.contains(index) ? volumes[index] : SavedMixerState.unityPosition },
             set: { if volumes.indices.contains(index) { volumes[index] = $0 } }
         )
     }
@@ -260,17 +283,8 @@ struct SeparationView: View {
         return soloed.isEmpty || soloed.contains(index)
     }
 
-    /// スライダーの初期位置（ここが元の音量）。右端で約2倍（+6dB）、左端で無音
-    static let unityPosition: Float = 0.7
-
-    /// スライダーの位置 → 音量。2乗にして、耳で聞いた変化がスライダーの動きと合うようにする
-    static func gain(position: Float) -> Float {
-        let x = position / unityPosition
-        return x * x
-    }
-
     private func gains() -> [Float] {
-        volumes.indices.map { isAudible($0) ? Self.gain(position: volumes[$0]) : 0 }
+        SavedMixerState.gains(volumes: volumes, master: masterPosition, audible: isAudible)
     }
 
     private func applyGains() {
@@ -288,12 +302,13 @@ struct SeparationView: View {
         }
         if let output {
             if volumes.count != output.tracks.count || output.parts != parts {
-                volumes = Array(repeating: Self.unityPosition, count: output.tracks.count)
+                volumes = Array(repeating: SavedMixerState.unityPosition, count: output.tracks.count)
                 muted = []
                 soloed = []
             }
             // 履歴から復元したミキサー・キーBPM調整があれば読み込む（パート構成が同じときだけ）
             if let saved = model.takeRestoredMixerState(mode: mode), saved.volumes.count == output.tracks.count {
+                masterPosition = saved.master
                 volumes = saved.volumes
                 muted = Set(saved.muted)
                 soloed = Set(saved.soloed)
@@ -306,7 +321,7 @@ struct SeparationView: View {
 
     private func saveMixerState() {
         guard let output, volumes.count == output.tracks.count else { return }
-        let state = SavedMixerState(volumes: volumes, muted: Array(muted), soloed: Array(soloed),
+        let state = SavedMixerState(volumes: volumes, masterPosition: masterPosition, muted: Array(muted), soloed: Array(soloed),
                                     semitones: adjustment.semitones, bpm: adjustment.bpm)
         model.history.saveMixerState(state, mode: mode, id: source.id)
     }
@@ -330,6 +345,7 @@ struct SeparationView: View {
                     try MixExporter.export(tracks: urls, gains: g, format: format, to: url)
                 }
             }.value
+            guard g == gains(), adj == adjustment, format == mixFormat else { return }
             mixURL = url
         } catch {
             model.errorMessage = error.localizedDescription
