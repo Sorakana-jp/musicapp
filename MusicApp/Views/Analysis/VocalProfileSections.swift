@@ -5,6 +5,7 @@ struct VocalProfileSections: View {
     let shift: Int
     let seek: (Double) -> Void
     @State private var kind: VocalProfile.Kind?
+    @State private var passages: [VocalProfile.Passage] = []
     @State private var threshold = 65 // mid2F
 
     var body: some View {
@@ -36,8 +37,10 @@ struct VocalProfileSections: View {
         } footer: {
             Text("選択した歌唱時間の70%以上を含む最も狭い音域です。全体には声の種類が不明な区間も含みます。")
         }
+        .task(id: profile) { passages = profile.visiblePassages() }
         if let summary {
             loadSection(summary)
+            if !passages.isEmpty { passageSection }
             histogram(summary)
         }
     }
@@ -79,6 +82,49 @@ struct VocalProfileSections: View {
             Text("高音の負担")
         } footer: {
             Text("基準音は移調しても固定です。棒は曲の各区間で基準音以上を歌った時間です。休符を含む最大15秒間で最も集中する区間をタップすると、そこへ移動します。")
+        }
+    }
+
+    private var passageSection: some View {
+        Section {
+            ForEach(passages) { passage in
+                let start = Double(passage.start) / 1000
+                let end = Double(passage.end) / 1000
+                let data = passage.profile.summary(kind: kind, shift: shift, threshold: threshold)
+                Button { seek(start) } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Label("\(TimeFormat.string(start)) 〜 \(TimeFormat.string(end))",
+                                  systemImage: "play.circle")
+                            Spacer()
+                            if let data {
+                                Text(percent(data.high, data.total))
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                        .monospacedDigit()
+                        if let data {
+                            let low = VocalNoteName.japanese(data.band.low)
+                            let high = VocalNoteName.japanese(data.band.high)
+                            ProgressView(value: Double(data.high), total: Double(data.total))
+                                .tint(.orange)
+                            HStack {
+                                Text(low == high ? low : "\(low) 〜 \(high)")
+                                Spacer()
+                                Text("\(seconds(data.high)) / \(seconds(data.total))")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        } else {
+                            Text("選択した声種の検出なし").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("セクション別 ・ \(VocalNoteName.japanese(threshold))以上")
+        } footer: {
+            Text("歌声の切れ目と高さの変化から区間を推定し、孤立した1秒未満の区間は省きます。左下はメイン音域、右下は基準音以上の時間と歌唱時間です。タップで区間の先頭に移動します。")
         }
     }
 

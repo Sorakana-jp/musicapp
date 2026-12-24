@@ -29,19 +29,26 @@ enum VocalRangeAnalyzer {
         let plateaus = classified.map { plateauPitch($0.0, frames) }
         let tuning = tuningOffset(plateaus)
 
+        let notes = plateaus.map { Int(($0 - tuning).rounded()) }
+        var distribution: [Int: Int] = [:]
+        for ((run, _), note) in zip(classified, notes) {
+            distribution[note, default: 0] += run.count
+        }
+        let checkFrom = HighNoteEvidence.checkFrom(distribution)
+        var highNotes = HighNoteEvidence()
         var all: [Int: Int] = [:], allRuns: [Int: Int] = [:]
         var lowNotes = LowNoteEvidence()
         var voiced = 0, unknown = 0
-        for ((run, kind), plateau) in zip(classified, plateaus) {
-            // 区間の音は、しゃくり・語尾の下がりを除いた「安定して伸ばしている部分」の中央値から、
-            // 曲全体の音程のずれを差し引いて1つに決める
-            let note = Int((plateau - tuning).rounded())
-            // 音域の端と声種は従来の単位で判定し、時間分布のみ細分化する。
+        for ((run, kind), note) in zip(classified, notes) {
+            if note >= checkFrom && isFourthHarmonic(run, frames: frames, audio: audio, fft: fft) {
+                continue
+            }
             let segment = VocalProfile.Segment(start: run[0] * frameMS, length: run.count * frameMS,
                                                note: note, kind: kind)
             let pitches = frames[run[0]..<(run[0] + run.count)]
             lowNotes.observe(note, pitches: pitches, tuning: tuning)
-            segments.append(contentsOf: segment.subdivided(frames: pitches, tuning: tuning, frameMS: frameMS))
+            let parts = segment.subdivided(frames: pitches, tuning: tuning, frameMS: frameMS)
+            segments.append(contentsOf: parts)
             voiced += run.count
             all[note, default: 0] += run.count
             allRuns[note, default: 0] += 1
@@ -50,6 +57,7 @@ enum VocalRangeAnalyzer {
                 chest[note, default: 0] += run.count
                 chestRuns[note, default: 0] += 1
             case .falsetto:
+                highNotes.observeFalsetto(note: note, parts: parts)
                 falsetto[note, default: 0] += run.count
                 falsettoRuns[note, default: 0] += 1
             case .unknown:
@@ -71,7 +79,7 @@ enum VocalRangeAnalyzer {
         return VocalRangeResult(
             sourceID: sourceID,
             chest: chestResult,
-            falsetto: range(of: falsetto, runs: falsettoRuns),
+            falsetto: highNotes.refined(range(of: falsetto, runs: falsettoRuns)),
             voicedSeconds: Double(voiced) * SwiftF0.frameSeconds,
             unknownRatio: voiced > 0 ? Double(unknown) / Double(voiced) : 0,
             profile: VocalProfile(segments: segments.sorted { $0.start < $1.start },

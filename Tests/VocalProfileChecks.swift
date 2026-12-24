@@ -1,4 +1,4 @@
-// Run with the two Foundation-only models as described in README.md.
+// Run with the Foundation-only models as described in README.md.
 import Foundation
 
 let song = VocalProfile(segments: [
@@ -79,4 +79,41 @@ precondition(checkedLow(dip, upper: 1) == 48)
 precondition(checkedLow(held(48.6, 6)) == 48)
 precondition(checkedLow(dip + dip) == 48)
 precondition(checkedLow(dip + held(48.2, 3)) == 49)
+let changing = VocalProfile(segments: (0..<36).map { index in
+    VocalProfile.Segment(start: 2000 + index * 1000, length: 1000,
+                         note: index < 18 ? 58 : 67, kind: .chest)
+}, duration: 40000, leadOnly: false)
+let sections = changing.passages()
+precondition(sections.map(\.start) == [2000, 20000])
+precondition(sections.map(\.end) == [20000, 38000])
+precondition(sections.allSatisfy { $0.profile.segments.first?.start == 0 })
+precondition(sections[1].profile.summary(kind: nil, shift: 0, threshold: 65)?.high == 18000)
+precondition(sections[1].profile.summary(kind: .chest, shift: -3, threshold: 65)?.high == 0)
+precondition(sections[1].profile.summary(kind: .falsetto, shift: 0, threshold: 65) == nil)
+let separated = song.passages()
+precondition(separated.map(\.start) == [0, 20000])
+let totals = separated.compactMap { $0.profile.summary(kind: nil, shift: 0, threshold: 65) }
+precondition(totals.reduce(0) { $0 + $1.total } == original.total)
+precondition(totals.reduce(0) { $0 + $1.high } == original.high)
+precondition(short.passages().count == 1)
+precondition(VocalProfile(segments: [], duration: 10, leadOnly: false).passages().isEmpty)
+precondition(VocalNoteName.japanese(74) == "hiD" && VocalNoteName.japanese(86) == "hihiD")
+let isolated = VocalProfile(segments: [
+    .init(start: 0, length: 5000, note: 62, kind: .chest),
+    .init(start: 12000, length: 120, note: 60, kind: .unknown)
+], duration: 15000, leadOnly: false)
+precondition(isolated.passages().count == 2 && isolated.visiblePassages().count == 1)
+precondition(short.visiblePassages().count == 1)
+precondition(HighNoteEvidence.checkFrom([69: 96, 86: 4]) == 76)
+precondition(HighNoteEvidence.checkFrom([86: 100]) == 93)
+precondition(HighNoteEvidence.fourthHarmonic(first: 0.01, third: 0.3, fourth: 1, fifth: 0.5, peak: 1))
+precondition(!HighNoteEvidence.fourthHarmonic(first: 0, third: 0, fourth: 1, fifth: 0, peak: 1))
+var evidence = HighNoteEvidence()
+let highRange = NoteRange(lowest: 59, highest: 73)
+let upperPart = VocalProfile.Segment(start: 0, length: 144, note: 74, kind: .falsetto)
+evidence.observeFalsetto(note: 73, parts: [upperPart, upperPart])
+precondition(evidence.refined(highRange) == highRange)
+evidence.observeFalsetto(note: 73, parts: [upperPart])
+precondition(evidence.refined(highRange) == NoteRange(lowest: 59, highest: 74))
+precondition(evidence.refined(nil) == nil)
 print("VocalProfile checks passed")

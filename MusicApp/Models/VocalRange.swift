@@ -76,3 +76,36 @@ struct LowNoteEvidence {
         return low + 1
     }
 }
+
+struct HighNoteEvidence {
+    private var steps: [Int: Int] = [:]
+
+    /// 同じ区間の揺れは何度あっても1回。異なる裏声区間での半音上への移動を数える。
+    mutating func observeFalsetto(note: Int, parts: [VocalProfile.Segment]) {
+        if parts.contains(where: { $0.note == note + 1 }) {
+            steps[note, default: 0] += 1
+        }
+    }
+
+    func refined(_ range: NoteRange?) -> NoteRange? {
+        guard let range, (steps[range.highest] ?? 0) >= 2 else { return range }
+        return NoteRange(lowest: range.lowest, highest: range.highest + 1)
+    }
+
+    /// 歌唱時間の95%を含む上端からさらに完全5度以上離れた候補だけ倍音を再確認する。
+    static func checkFrom(_ counts: [Int: Int]) -> Int {
+        let total = counts.values.reduce(0, +)
+        var cumulative = 0
+        for note in counts.keys.sorted() {
+            cumulative += counts[note] ?? 0
+            if cumulative * 100 > total * 95 { return note + 7 }
+        }
+        return Int.max
+    }
+
+    /// 推定音の1/4を基音とする奇数倍音が揃い、推定音だけが突出していないか。
+    static func fourthHarmonic(first: Float, third: Float, fourth: Float, fifth: Float, peak: Float) -> Bool {
+        // ピーク比約 -25 dB、奇数倍音の合計が第4倍音比約 -7 dB を下限とする。
+        peak > 0 && min(first, third, fifth) >= peak * 0.003 && third + fifth > fourth * 0.2
+    }
+}
