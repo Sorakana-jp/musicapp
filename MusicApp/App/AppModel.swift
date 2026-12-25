@@ -17,15 +17,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var vocalRange: VocalRangeResult?
     /// カウント挿入の結果（今の曲のもの）
     @Published private(set) var silenceCut: SilenceCutResult?
-    /// 履歴から開いたときの、モードごとのミキサー・キーBPM調整（各画面が .task で読んで反映する）
-    private(set) var restoredMixerStates: [String: SavedMixerState] = [:]
-
-    /// 呼んだ画面が1回だけ復元に使う。読んだらその場で消し、次に .task が走っても上書きしない
-    func takeRestoredMixerState(mode: SeparationMode) -> SavedMixerState? {
-        let state = restoredMixerStates[mode.rawValue]
-        restoredMixerStates[mode.rawValue] = nil
-        return state
-    }
 
     let separation = SeparationController()
     let history = HistoryStore()
@@ -91,7 +82,6 @@ final class AppModel: ObservableObject {
             separation.reset()
             vocalRange = nil
             silenceCut = nil
-            restoredMixerStates = [:]
             let newSource = AudioSource(name: name, url: url, duration: duration)
             source = newSource
             history.add(newSource)
@@ -135,7 +125,6 @@ final class AppModel: ObservableObject {
             SilenceCutResult(url: history.url(entry.id, $0.file), cutSeconds: $0.cutSeconds,
                              countBeats: $0.countBeats, countSeconds: $0.countSeconds)
         }
-        restoredMixerStates = entry.mixerStates
         source = AudioSource(id: entry.id, name: entry.name, url: history.url(entry.id, file), duration: entry.duration)
         history.touch(entry.id)
 

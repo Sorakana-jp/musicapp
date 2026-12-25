@@ -30,6 +30,18 @@ struct HistoryEntry: Codable, Identifiable {
     var silenceCut: SavedSilenceCut?
     /// モードごとのミキサー・キーBPM調整（例: "stems", "karaoke", "harmony"）
     var mixerStates: [String: SavedMixerState] = [:]
+
+    func mixerState(for mode: SeparationMode, trackCount: Int) -> SavedMixerState? {
+        guard let state = mixerStates[mode.rawValue], state.volumes.count == trackCount else { return nil }
+        return state
+    }
+
+    mutating func setParts(_ parts: Set<String>, for mode: SeparationMode) {
+        let key = mode.rawValue
+        // 同じ本数でも別パートのフェーダーを引き継がない。
+        if let previous = modes[key], Set(previous) != parts { mixerStates[key] = nil }
+        modes[key] = parts.sorted()
+    }
 }
 
 /// 音声は AAC 128kbps（4分の曲で1トラック約4MB）
@@ -98,7 +110,7 @@ final class HistoryStore: ObservableObject {
         guard let current = entry(record.sourceID) else { return }
         let id = record.sourceID
         update(id) { entry in
-            entry.modes[record.mode.rawValue] = record.parts.sorted()
+            entry.setParts(record.parts, for: record.mode)
             if record.mode == .harmony { entry.harmony = record.harmony }
         }
         Task {
@@ -124,10 +136,9 @@ final class HistoryStore: ObservableObject {
 
     /// ミキサー・キーBPM調整を保存する（実行し直したら上書き。既定値のままなら保存しない＝容量を使わない）
     func saveMixerState(_ state: SavedMixerState, mode: SeparationMode, id: UUID) {
-        guard entry(id) != nil else { return }
-        update(id) { entry in
-            entry.mixerStates[mode.rawValue] = state.isDefault ? nil : state
-        }
+        let value = state.isDefault ? nil : state
+        guard let current = entry(id), current.mixerStates[mode.rawValue] != value else { return }
+        update(id) { $0.mixerStates[mode.rawValue] = value }
     }
 
     func saveSilenceCut(_ result: SilenceCutResult, id: UUID) {

@@ -50,7 +50,7 @@ struct SeparationView: View {
                 player.configureMetronome(bpm: analysis.bpm, baseOffset: analysis.beatOffset)
             }
         }
-        .onDisappear { player.teardown() }
+        .onDisappear { saveMixerState(); player.teardown() }
         .onChange(of: output?.tracks) { loadPlayer() }
         .onChange(of: masterPosition) { applyGains() }
         .onChange(of: volumes) { applyGains() }
@@ -301,27 +301,23 @@ struct SeparationView: View {
             model.errorMessage = error.localizedDescription
         }
         if let output {
-            if volumes.count != output.tracks.count || output.parts != parts {
-                volumes = Array(repeating: SavedMixerState.unityPosition, count: output.tracks.count)
-                muted = []
-                soloed = []
-            }
-            // 履歴から復元したミキサー・キーBPM調整があれば読み込む（パート構成が同じときだけ）
-            if let saved = model.takeRestoredMixerState(mode: mode), saved.volumes.count == output.tracks.count {
-                masterPosition = saved.master
-                volumes = saved.volumes
-                muted = Set(saved.muted)
-                soloed = Set(saved.soloed)
-                adjustment = KeyBPMAdjustment(semitones: saved.semitones, bpm: saved.bpm)
-            }
+            // 画面を開き直すたびに、同じ曲・モードの最新の設定を再生にも反映する。
+            parts = output.parts
+            let count = output.tracks.count
+            let saved = model.history.entry(source.id)?.mixerState(for: mode, trackCount: count)
+            masterPosition = saved?.master ?? SavedMixerState.unityPosition
+            volumes = saved?.volumes ?? Array(repeating: SavedMixerState.unityPosition, count: count)
+            muted = Set(saved?.muted ?? [])
+            soloed = Set(saved?.soloed ?? [])
+            adjustment = KeyBPMAdjustment(semitones: saved?.semitones ?? 0, bpm: saved?.bpm)
             applyGains()
         }
         player.apply(adjustment, analysis: model.analysis)
     }
 
     private func saveMixerState() {
-        guard let output, volumes.count == output.tracks.count else { return }
-        let state = SavedMixerState(volumes: volumes, masterPosition: masterPosition, muted: Array(muted), soloed: Array(soloed),
+        guard let output, parts == output.parts, volumes.count == output.tracks.count else { return }
+        let state = SavedMixerState(volumes: volumes, masterPosition: masterPosition, muted: muted.sorted(), soloed: soloed.sorted(),
                                     semitones: adjustment.semitones, bpm: adjustment.bpm)
         model.history.saveMixerState(state, mode: mode, id: source.id)
     }
