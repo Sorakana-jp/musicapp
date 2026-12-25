@@ -1,0 +1,81 @@
+import AVFoundation
+import DemucsAudio
+import DemucsMLX
+import MLX
+
+/// htdemucs_6s の内部の窓と同じ位置で読み始める。各呼び出しで同じランダムシフトを使う。
+enum DemucsStream {
+    static let rate = 44_100
+    static let segmentSeconds = 7.8
+    static let overlap: Float = 0.25
+    static let step = Int((1 - overlap) * Float(Int(segmentSeconds * Double(rate))))
+    // 1窓と最大シフト（0.5秒）を超える余白。端の不完全な窓は実際の曲端以外で使わない。
+    static let context = 2 * step
+    static let body = 10 * step
+
+    static func inputRange(for kept: Range<Int>, total: Int) -> Range<Int> {
+        max(0, kept.lowerBound - context)..<min(total, kept.upperBound + context)
+    }
+
+    static func run(_ source: URL, using separator: Separator, destinations: [String: URL],
+                    progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard separator.sampleRate == rate, separator.audioChannels == 2,
+              separator.options.shifts == 1, separator.options.seed != nil,
+              separator.options.segmentSeconds == segmentSeconds, separator.options.overlap == overlap
+        else { throw RenderError.failed }
+        let pcm = try SeparationPCM(source)
+        let files = try destinations.mapValues {
+            try AVAudioFile(forWriting: $0, settings: WAVSettings.pcm16(sampleRate: Double(rate), channels: 2),
+                            commonFormat: .pcmFormatInt16, interleaved: true)
+        }
+        defer { for file in files.values { file.close() } }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let total = pcm.count
+        for start in stride(from: 0, to: total, by: body) {
+            try Task.checkCancellation()
+            let end = min(start + body, total)
+            let input = inputRange(for: start..<end, total: total)
+            let keep = (start - input.lowerBound)..<(end - input.lowerBound)
+            try await process(pcm, input: input, keep: keep, using: separator, files: files, temp: temp) { f in
+                progress((Double(start) + Double(end - start) * f) / Double(total))
+            }
+            Memory.clearCache()
+        }
+        guard files.values.allSatisfy({ $0.framePosition == AVAudioFramePosition(total) }) else {
+            throw RenderError.failed
+        }
+    }
+
+    // 区間ごとに入力・6パートの出力を手放してから次を読む。
+    private static func process(_ pcm: SeparationPCM, input: Range<Int>, keep: Range<Int>,
+                                using separator: Separator, files: [String: AVAudioFile], temp: URL,
+                                progress: @escaping @Sendable (Double) -> Void) async throws {
+        let tensor = try autoreleasepool {
+            AudioTensor(try DemucsAudio.tensor(from: pcm.read(input), sampleRate: rate))
+        }
+        let result = try await separator.separate(tensor) { progress($0.fractionCompleted) }
+        try Task.checkCancellation()
+        guard result.sampleRate == rate, result.audio.shape == [result.sources.count, 2, input.count] else {
+            throw RenderError.failed
+        }
+        for (name, file) in files {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                // ライブラリ本来の量子化を維持し、範囲内の PCM16 をそのまま連結する。
+                let stem = try result.stem(name)
+                try DemucsAudio.save(stem[0..., keep], sampleRate: rate, to: temp, format: .wav(.pcm16))
+                let part = try AVAudioFile(forReading: temp, commonFormat: .pcmFormatInt16, interleaved: true)
+                defer { part.close() }
+                guard part.length == AVAudioFramePosition(keep.count),
+                      let buffer = AVAudioPCMBuffer(pcmFormat: part.processingFormat, frameCapacity: 65_536)
+                else { throw RenderError.failed }
+                while part.framePosition < part.length {
+                    try part.read(into: buffer, frameCount: buffer.frameCapacity)
+                    guard buffer.frameLength > 0 else { throw RenderError.failed }
+                    try file.write(from: buffer)
+                }
+            }
+        }
+    }
+}

@@ -1,4 +1,5 @@
 import Accelerate
+import AVFoundation
 import Foundation
 import MLX
 
@@ -70,11 +71,16 @@ final class KaraokeRoformer: @unchecked Sendable {
     func separate(mix: URL, vocals: URL, lead leadURL: URL, rest restURL: URL,
                   quality: HarmonyQuality,
                   progress: @escaping @Sendable (Double) -> Void) async throws {
-        let (mixL, mixR) = try StemIO.readStereo(mix)
-        var (left, right) = try StemIO.readStereo(vocals)
-        let length = min(mixL.count, mixR.count, left.count, right.count)
-        left.removeLast(left.count - length)
-        right.removeLast(right.count - length)
+        let source = try SeparationPCM(mix)
+        let voice = try SeparationPCM(vocals)
+        let length = min(source.count, voice.count)
+        let settings = WAVSettings.pcm16(sampleRate: AudioLoader.targetFormat.sampleRate, channels: 2)
+        let lead = try AVAudioFile(forWriting: leadURL, settings: settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        defer { lead.close() }
+        let rest = try AVAudioFile(forWriting: restURL, settings: settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        defer { rest.close() }
 
         let C = Self.chunk
         let O = Self.overlap(for: quality)
@@ -83,7 +89,6 @@ final class KaraokeRoformer: @unchecked Sendable {
         let padFront = quality == .accurate ? O : 0
         let total = padFront + length
         let chunkCount = max(1, (max(total - O, 1) + S - 1) / S)
-        let padded = (chunkCount - 1) * S + C
 
         // つなぎ方：高精度は三角窓で平均、高速は重ねた1秒だけ直線で切り替え
         let ramp: [Float] = (0..<C).map { i in
@@ -97,16 +102,9 @@ final class KaraokeRoformer: @unchecked Sendable {
 
         // 無音判定（高速のみ）：Demucs のボーカルで判断
         var vocalPeak: Float = 0
-        for channel in [left, right] {
-            var m: Float = 0
-            vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
-            vocalPeak = max(vocalPeak, m)
-        }
+        if quality == .fast { vocalPeak = try voice.peak(in: 0..<length) }
         let silence = vocalPeak * powf(10, Self.silenceDB / 20)
-
-        var acc = [[Float]](repeating: [Float](repeating: 0, count: padded), count: 2)
-        var weightSum = [Float](repeating: 0, count: padded)
-        var segment = [[Float]](repeating: [Float](repeating: 0, count: C), count: 2)
+        var overlap = KaraokeOverlap(size: C, overlap: O)
         for index in 0..<chunkCount {
             try Task.checkCancellation()
             let base = index * S
@@ -117,57 +115,31 @@ final class KaraokeRoformer: @unchecked Sendable {
                 if index == chunkCount - 1 { for i in (C - O)..<C { w[i] = 1 } }
             }
 
-            // 高速：この区切りにボーカルがほぼ無ければ計算しない（メインもハモリも無音）
-            if quality == .fast {
-                var loud: Float = 0
+            try autoreleasepool {
                 let lo = max(0, start), hi = min(length, start + C)
-                if lo < hi {
-                    for channel in [left, right] {
-                        var m: Float = 0
-                        channel.withUnsafeBufferPointer { vDSP_maxmgv($0.baseAddress! + lo, 1, &m, vDSP_Length(hi - lo)) }
-                        loud = max(loud, m)
+                let input = try source.read(lo..<hi)
+                guard let data = input.floatChannelData else { throw AudioLoaderError.unsupported }
+                var segment = [[Float]](repeating: [Float](repeating: 0, count: C), count: 2)
+                for c in 0..<2 {
+                    segment[c].withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.advanced(by: lo - start).update(from: data[c], count: hi - lo)
                     }
                 }
-                if loud < silence {
-                    weightSum.withUnsafeMutableBufferPointer { ws in
-                        vDSP_vadd(w, 1, ws.baseAddress! + base, 1, ws.baseAddress! + base, 1, vDSP_Length(C))
-                    }
-                    progress(Double(index + 1) / Double(chunkCount))
-                    continue
-                }
-            }
-
-            for c in 0..<2 {
-                let source = c == 0 ? mixL : mixR
-                for i in 0..<C {
-                    let j = start + i
-                    segment[c][i] = (j >= 0 && j < length) ? source[j] : 0
-                }
-            }
-            let out = try separateChunk(segment)
-            for c in 0..<2 {
-                acc[c].withUnsafeMutableBufferPointer { a in
-                    vDSP_vma(out[c], 1, w, 1, a.baseAddress! + base, 1, a.baseAddress! + base, 1, vDSP_Length(C))
-                }
-            }
-            weightSum.withUnsafeMutableBufferPointer { ws in
-                vDSP_vadd(w, 1, ws.baseAddress! + base, 1, ws.baseAddress! + base, 1, vDSP_Length(C))
+                var skip = false
+                if quality == .fast { skip = try voice.peak(in: lo..<hi) < silence }
+                var output: [[Float]]?
+                if !skip { output = try separateChunk(segment) }
+                overlap.append(output, window: w)
+                // 次の区間が加算される前に確定した部分だけを出力。最後は末尾まで含める。
+                let end = index == chunkCount - 1 ? hi : min(hi, start + S)
+                try overlap.write((lo - start)..<(end - start), mix: segment, lead: lead, rest: rest)
+                if index < chunkCount - 1 { overlap.advance() }
             }
             Memory.clearCache()
             progress(Double(index + 1) / Double(chunkCount))
         }
-
-        // モデルの出力 = メイン。元の曲 − メイン = 伴奏＋ハモリ（メインはきれいに消える）
-        var leadL = [Float](repeating: 0, count: length), leadR = leadL
-        for i in 0..<length {
-            let w = max(weightSum[i + padFront], 1e-6)
-            leadL[i] = acc[0][i + padFront] / w
-            leadR[i] = acc[1][i + padFront] / w
-            left[i] = mixL[i] - leadL[i]
-            right[i] = mixR[i] - leadR[i]
-        }
-        try StemIO.writeStereo(left: leadL, right: leadR, to: leadURL)
-        try StemIO.writeStereo(left: left, right: right, to: restURL)
+        guard lead.framePosition == AVAudioFramePosition(length),
+              rest.framePosition == AVAudioFramePosition(length) else { throw RenderError.failed }
     }
 
     // MARK: - 1区切り（STFT → モデル → 逆 STFT）
@@ -199,7 +171,7 @@ final class KaraokeRoformer: @unchecked Sendable {
         }
 
         // モデル（GPU）
-        let maskArray = forward(MLXArray(spec, [frames, rows * 2]))
+        let maskArray = try forward(MLXArray(spec, [frames, rows * 2]))
         eval(maskArray)
         let mask = maskArray.asType(.float32).asArray(Float.self)
 
@@ -304,6 +276,8 @@ final class KaraokeRoformer: @unchecked Sendable {
             denominator = denominator * correction + p.sum(axis: -1, keepDims: true)
             numerator = numerator * correction + matmul(p, v)
             running = newMax
+            // 次のキー区間に進む前に中間のスコア行列を解放できるようにする。
+            if end < n { eval(running, denominator, numerator) }
             start = end
         }
         var out = numerator / denominator                                          // [b, H, n, 64]
@@ -316,7 +290,7 @@ final class KaraokeRoformer: @unchecked Sendable {
     }
 
     /// x: [時間, 4100]（周波数×左右×実虚）→ 複素マスク（同じ並び）
-    private func forward(_ x: MLXArray) -> MLXArray {
+    private func forward(_ x: MLXArray) throws -> MLXArray {
         let frames = x.dim(0)
         // 1. 帯域ごとに 256 次元へ
         var edges: [Int] = []
@@ -333,6 +307,7 @@ final class KaraokeRoformer: @unchecked Sendable {
         let (timeCos, timeSin) = rotaryTables(frames)
         let (freqCos, freqSin) = rotaryTables(bands.count)
         for i in 0..<Self.depth {
+            try Task.checkCancellation()
             let byBand = h.transposed(1, 0, 2)                                      // [62, T, 256]
             h = block(byBand, "L\(i)_0", timeCos, timeSin).transposed(1, 0, 2)     // [T, 62, 256]
             eval(h)

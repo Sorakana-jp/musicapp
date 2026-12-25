@@ -1,51 +1,7 @@
 import AVFoundation
 
-/// 分離用の PCM 読み込み・パートの書き出し
+/// 分離パートの表示情報
 enum StemIO {
-    static func readStereo(_ url: URL) throws -> (left: [Float], right: [Float]) {
-        let file = try AVAudioFile(forReading: url)
-        let format = file.processingFormat
-        let frames = Int(file.length)
-        var left = [Float](repeating: 0, count: frames)
-        var right = [Float](repeating: 0, count: frames)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65_536) else {
-            throw AudioLoaderError.unsupported
-        }
-        var position = 0
-        while file.framePosition < file.length {
-            try file.read(into: buffer, frameCount: buffer.frameCapacity)
-            let n = Int(buffer.frameLength)
-            guard n > 0, let data = buffer.floatChannelData else { break }
-            let r = format.channelCount > 1 ? 1 : 0
-            for i in 0..<n where position + i < frames {
-                left[position + i] = data[0][i]
-                right[position + i] = data[r][i]
-            }
-            position += n
-        }
-        return (left, right)
-    }
-
-    static func writeStereo(left: [Float], right: [Float], to url: URL) throws {
-        let format = AudioLoader.targetFormat
-        let file = try AVAudioFile(forWriting: url,
-                                   settings: WAVSettings.pcm16(sampleRate: format.sampleRate, channels: 2),
-                                   commonFormat: .pcmFormatFloat32, interleaved: false)
-        let chunk = 65_536
-        let count = min(left.count, right.count)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk)),
-              let data = buffer.floatChannelData else { throw RenderError.failed }
-        var start = 0
-        while start < count {
-            let n = min(chunk, count - start)
-            left.withUnsafeBufferPointer { data[0].update(from: $0.baseAddress! + start, count: n) }
-            right.withUnsafeBufferPointer { data[1].update(from: $0.baseAddress! + start, count: n) }
-            buffer.frameLength = AVAudioFrameCount(n)
-            try file.write(from: buffer)
-            start += n
-        }
-    }
-
     /// パートの表示名・アイコン・並び順
     static func info(for kind: String) -> (name: String, icon: String, order: Int) {
         switch kind.lowercased() {

@@ -1,6 +1,5 @@
 import Foundation
 import DemucsMLX
-import DemucsAudio
 import MLX
 import UIKit
 import os
@@ -35,6 +34,11 @@ final class SeparationController: ObservableObject {
 
     static func configure() {}
 
+    private static func limitCache() {
+        // 履歴から直接 RoFormer を実行すると Demucs の初回読み込みを通らない。
+        Memory.cacheLimit = 64 * 1024 * 1024
+    }
+
     var isModelLoaded: Bool { separator != nil }
 
     func output(for mode: SeparationMode, source: AudioSource) -> SeparationOutput? {
@@ -52,16 +56,15 @@ final class SeparationController: ObservableObject {
     }
 
     func cancel() {
+        // GPU の処理が実際に終わるまで次の分離を受け付けない。
         task?.cancel()
-        task = nil
-        runningMode = nil
-        phase = .idle
     }
 
     func run(mode: SeparationMode, parts: Set<String>, source: AudioSource, key: MusicalKey? = nil,
              quality: HarmonyQuality = .fast,
              onError: @escaping (String) -> Void) {
         guard !phase.isRunning else { return }
+        phase = .loading
         runningMode = mode
         task = Task {
             do {
@@ -99,11 +102,9 @@ final class SeparationController: ObservableObject {
             } catch {
                 if !Task.isCancelled { onError("分離に失敗しました: \(String(describing: error))") }
             }
-            if !Task.isCancelled {
-                phase = .idle
-                runningMode = nil
-                task = nil
-            }
+            phase = .idle
+            runningMode = nil
+            task = nil
         }
     }
 
@@ -116,6 +117,7 @@ final class SeparationController: ObservableObject {
     /// ボーカル音域推定用：ボーカルだけを取り出す（分離済みなら再分離しない）
     func vocals(for source: AudioSource) async throws -> URL {
         guard !phase.isRunning else { throw SeparationError.busy }
+        phase = .loading
         defer { phase = .idle }
         let files = try await rawStems(for: source)
         guard let url = files["vocals"] else { throw RenderError.failed }
@@ -171,29 +173,14 @@ final class SeparationController: ObservableObject {
             Memory.clearCache()
         }
         let directory = FileStore.newStemDirectory()
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
         let lead = directory.appendingPathComponent("lead").appendingPathExtension("wav")
         let rest = directory.appendingPathComponent("rest").appendingPathExtension("wav")
-        do {
-            // iPhone のメモリ上限に収めるため、楽器分離のモデルを解放してから読み込む（使い終わったら手放す）
-            separator = nil
-            Memory.clearCache()
-            let model: KaraokeRoformer
-            do {
-                model = try await Task.detached(priority: .userInitiated) { try KaraokeRoformer.load() }.value
-            } catch {
-                throw SeparationError.loadFailed(error.localizedDescription)
-            }
-            // メイン = モデル(元の曲)、rest = 元の曲 − メイン（伴奏＋ハモリ）
-            try await Task.detached(priority: .userInitiated) { [weak self] in
-                try await model.separate(mix: mix, vocals: vocals, lead: lead, rest: rest,
-                                         quality: quality) { fraction in
-                    Task { @MainActor in
-                        guard let self, case .splittingVocals = self.phase else { return }
-                        self.phase = .splittingVocals(fraction)
-                    }
-                }
-            }.value
-        }
+        self.separator = nil
+        Self.limitCache()
+        Memory.clearCache()
+        try await separateLead(mix: mix, vocals: vocals, lead: lead, rest: rest, quality: quality)
         Memory.clearCache()
         try Task.checkCancellation()
 
@@ -201,32 +188,52 @@ final class SeparationController: ObservableObject {
         let separator = try await loadedSeparator()
         try Task.checkCancellation()
         phase = .separating(0)
-        let audio = try DemucsAudio.load(rest, sampleRate: 44_100)
-        let result = try await separator.separate(AudioTensor(audio)) { [weak self] progress in
-            let fraction = progress.fractionCompleted
+        let backing = directory.appendingPathComponent("backing.wav")
+        try await DemucsStream.run(rest, using: separator, destinations: ["vocals": backing]) { [weak self] fraction in
             Task { @MainActor in
                 guard let self, case .separating = self.phase else { return }
                 self.phase = .separating(fraction)
             }
         }
         try Task.checkCancellation()
-        let restDirectory = FileStore.newStemDirectory()
-        try DemucsAudio.export(result, to: restDirectory)
-        guard let backingVocals = Self.wavFiles(in: restDirectory).first(where: {
-            $0.deletingPathExtension().lastPathComponent.lowercased() == "vocals"
-        }) else { throw RenderError.failed }
-        let backing = directory.appendingPathComponent("backing").appendingPathExtension("wav")
-        try FileManager.default.moveItem(at: backingVocals, to: backing)
-        try? FileManager.default.removeItem(at: restDirectory)
+        completed = true
         try? FileManager.default.removeItem(at: rest)
         vocalSplit = (source.id, quality, lead, backing)
         return (lead, backing)
         #endif
     }
 
+    // モデルをワーカー内だけで保持し、次の Demucs 読み込み前に解放する。
+    private func separateLead(mix: URL, vocals: URL, lead: URL, rest: URL, quality: HarmonyQuality) async throws {
+        let report: @Sendable (Double) -> Void = { [weak self] fraction in
+            Task { @MainActor in
+                guard let self, case .splittingVocals = self.phase else { return }
+                self.phase = .splittingVocals(fraction)
+            }
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let model: KaraokeRoformer
+            do {
+                model = try KaraokeRoformer.load()
+            } catch {
+                throw SeparationError.loadFailed(error.localizedDescription)
+            }
+            try Task.checkCancellation()
+            try await model.separate(mix: mix, vocals: vocals, lead: lead, rest: rest,
+                                     quality: quality, progress: report)
+        }
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
     // MARK: - 分離
 
     private func rawStems(for source: AudioSource, extractingVocals: Bool = false) async throws -> [String: URL] {
+        try Task.checkCancellation()
         if let raw, raw.sourceID == source.id { return raw.files }
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
@@ -242,10 +249,16 @@ final class SeparationController: ObservableObject {
         }
 
         phase = extractingVocals ? .extractingVocals(0) : .separating(0)
-        // 配列を直接渡すと区切り（約7.8秒）ごとの進捗が受け取れる
-        let audio = try DemucsAudio.load(source.url, sampleRate: 44_100)
-        let result = try await separator.separate(AudioTensor(audio)) { [weak self] progress in
-            let fraction = progress.fractionCompleted
+        let directory = FileStore.newStemDirectory()
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
+        var files: [String: URL] = [:]
+        for name in separator.sources {
+            guard Self.selectableParts.contains(name) || name == "other" else { throw RenderError.failed }
+            files[name] = directory.appendingPathComponent(name + ".wav")
+        }
+        guard files.count == 6 else { throw RenderError.failed }
+        try await DemucsStream.run(source.url, using: separator, destinations: files) { [weak self] fraction in
             Task { @MainActor in
                 guard let self else { return }
                 switch self.phase {
@@ -257,14 +270,7 @@ final class SeparationController: ObservableObject {
         }
         try Task.checkCancellation()
 
-        phase = .writing
-        let directory = FileStore.newStemDirectory()
-        try DemucsAudio.export(result, to: directory)
-        var files: [String: URL] = [:]
-        for url in Self.wavFiles(in: directory) {
-            files[url.deletingPathExtension().lastPathComponent.lowercased()] = url
-        }
-        guard !files.isEmpty else { throw RenderError.failed }
+        completed = true
         raw = (source.id, files)
         return files
         #endif
@@ -273,11 +279,15 @@ final class SeparationController: ObservableObject {
     private func loadedSeparator() async throws -> Separator {
         if let separator { return separator }
         phase = .downloading(0)
-        // MLX が再利用のため溜め込む GPU バッファを小さくし、アプリ上限（6GB 機で約2GB）に収める
-        Memory.cacheLimit = 64 * 1024 * 1024
+        Self.limitCache()
         // メモリ見積もりの基準を「このアプリがあと使える量」にする（足りなければ強制終了ではなくエラー）
         // ハモリ分離で読み込み直すときは空きが一時的に少なく見えるため、最初に測った値を使い回す
         var options = SeparationOptions()
+        // 入力を分割しても曲中で窓の位置を変えない。モデルごとに一度だけ抽選する。
+        options.seed = UInt64.random(in: 0...UInt64.max)
+        options.overlap = DemucsStream.overlap
+        options.segmentSeconds = DemucsStream.segmentSeconds
+        options.batchSize = 1
         if Self.memoryBudget == nil {
             let available = Int(os_proc_available_memory())
             if available > 0 { Self.memoryBudget = Int(Double(available) * 0.8) }
@@ -301,13 +311,6 @@ final class SeparationController: ObservableObject {
     }
 
     // MARK: - パート構成
-
-    nonisolated private static func wavFiles(in directory: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
-            return []
-        }
-        return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "wav" }
-    }
 
     /// 選んだパートはそのまま、残りは Other（伴奏分離では Instrumental）に合成
     nonisolated private static func makeTracks(raw: [String: URL], mode: SeparationMode,
