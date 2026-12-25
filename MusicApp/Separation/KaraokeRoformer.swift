@@ -97,12 +97,10 @@ final class KaraokeRoformer: @unchecked Sendable {
 
         // 無音判定（高速のみ）：Demucs のボーカルで判断
         var vocalPeak: Float = 0
-        if quality == .fast {
-            for channel in [left, right] {
-                var m: Float = 0
-                vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
-                vocalPeak = max(vocalPeak, m)
-            }
+        for channel in [left, right] {
+            var m: Float = 0
+            vDSP_maxmgv(channel, 1, &m, vDSP_Length(channel.count))
+            vocalPeak = max(vocalPeak, m)
         }
         let silence = vocalPeak * powf(10, Self.silenceDB / 20)
 
@@ -206,11 +204,10 @@ final class KaraokeRoformer: @unchecked Sendable {
         let mask = maskArray.asType(.float32).asArray(Float.self)
 
         // 複素マスクを掛けて逆 STFT（直流成分は 0）
-        // 窓の重みは左右共通。推論後に確保し、この区間だけで使う。
-        var wsum = [Float](repeating: 0, count: length + n)
         var outputs = [[Float]]()
         for s in 0..<2 {
             var acc = [Float](repeating: 0, count: length + n)
+            var wsum = [Float](repeating: 0, count: length + n)
             for t in 0..<frames {
                 let base = t * rows * 2
                 for f in 0..<bins {
@@ -225,10 +222,8 @@ final class KaraokeRoformer: @unchecked Sendable {
                 acc.withUnsafeMutableBufferPointer { a in
                     vDSP_vma(frame, 1, window, 1, a.baseAddress! + offset, 1, a.baseAddress! + offset, 1, vDSP_Length(n))
                 }
-                if s == 0 {
-                    wsum.withUnsafeMutableBufferPointer { w in
-                        vDSP_vma(window, 1, window, 1, w.baseAddress! + offset, 1, w.baseAddress! + offset, 1, vDSP_Length(n))
-                    }
+                wsum.withUnsafeMutableBufferPointer { w in
+                    vDSP_vma(window, 1, window, 1, w.baseAddress! + offset, 1, w.baseAddress! + offset, 1, vDSP_Length(n))
                 }
             }
             var result = [Float](repeating: 0, count: length)
@@ -244,12 +239,7 @@ final class KaraokeRoformer: @unchecked Sendable {
         var out = [Float](repeating: 0, count: count + 2 * pad + nFFT)
         let period = max(1, 2 * (count - 1))
         for i in 0..<(count + 2 * pad) {
-            let source = i - pad
-            if source >= 0 && source < count {
-                out[i] = x[source]
-                continue
-            }
-            var j = (source % period + period) % period
+            var j = ((i - pad) % period + period) % period
             if j >= count { j = period - j }
             out[i] = x[j]
         }
