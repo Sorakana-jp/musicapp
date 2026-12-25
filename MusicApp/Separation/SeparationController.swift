@@ -210,10 +210,14 @@ final class SeparationController: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        // 2回目の分離ではハモリだけが必要。全パート書き出しと同じPCM16で保存する。
+        let restDirectory = FileStore.newStemDirectory()
+        try DemucsAudio.export(result, to: restDirectory)
+        guard let backingVocals = Self.wavFiles(in: restDirectory).first(where: {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == "vocals"
+        }) else { throw RenderError.failed }
         let backing = directory.appendingPathComponent("backing").appendingPathExtension("wav")
-        let vocalsOnly = try result.stem("vocals")
-        try DemucsAudio.save(vocalsOnly, sampleRate: result.sampleRate, to: backing, format: .wav(.pcm16))
+        try FileManager.default.moveItem(at: backingVocals, to: backing)
+        try? FileManager.default.removeItem(at: restDirectory)
         try? FileManager.default.removeItem(at: rest)
         vocalSplit = (source.id, quality, lead, backing)
         return (lead, backing)
