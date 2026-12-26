@@ -32,23 +32,9 @@ final class SeparationPCM {
         }
         return buffer
     }
-
-    func peak(in range: Range<Int>) throws -> Float {
-        var peak: Float = 0
-        for start in stride(from: range.lowerBound, to: range.upperBound, by: KaraokeRoformer.chunk) {
-            let buffer = try read(start..<min(start + KaraokeRoformer.chunk, range.upperBound))
-            guard let data = buffer.floatChannelData else { throw AudioLoaderError.unsupported }
-            for c in 0..<2 {
-                var level: Float = 0
-                vDSP_maxmgv(data[c], 1, &level, vDSP_Length(buffer.frameLength))
-                peak = max(peak, level)
-            }
-        }
-        return peak
-    }
 }
 
-/// 次の区間と重なる末尾だけを持ち越す。無音区間も重みは加算する。
+/// メインとハモリはそれぞれ独立した波形。次の区間と重なる末尾だけ持ち越す。
 struct KaraokeOverlap {
     private var sum: [[Float]]
     private var weights: [Float]
@@ -60,13 +46,11 @@ struct KaraokeOverlap {
         sum = [weights, weights]
     }
 
-    mutating func append(_ output: [[Float]]?, window: [Float]) {
+    mutating func append(_ output: [[Float]], window: [Float]) {
         let n = vDSP_Length(window.count)
-        if let output {
-            for c in 0..<2 {
-                sum[c].withUnsafeMutableBufferPointer { a in
-                    vDSP_vma(output[c], 1, window, 1, a.baseAddress!, 1, a.baseAddress!, 1, n)
-                }
+        for c in 0..<2 {
+            sum[c].withUnsafeMutableBufferPointer { a in
+                vDSP_vma(output[c], 1, window, 1, a.baseAddress!, 1, a.baseAddress!, 1, n)
             }
         }
         weights.withUnsafeMutableBufferPointer { a in
@@ -74,25 +58,18 @@ struct KaraokeOverlap {
         }
     }
 
-    func write(_ range: Range<Int>, mix: [[Float]], lead: AVAudioFile, rest: AVAudioFile) throws {
+    func write(_ range: Range<Int>, to file: AVAudioFile) throws {
         guard !range.isEmpty else { return }
         let size = AVAudioFrameCount(range.count)
-        guard let main = AVAudioPCMBuffer(pcmFormat: lead.processingFormat, frameCapacity: size),
-              let other = AVAudioPCMBuffer(pcmFormat: rest.processingFormat, frameCapacity: size),
-              let a = main.floatChannelData, let b = other.floatChannelData else {
-            throw RenderError.failed
-        }
-        main.frameLength = size
-        other.frameLength = size
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size),
+              let data = buffer.floatChannelData else { throw RenderError.failed }
+        buffer.frameLength = size
         for c in 0..<2 {
             for i in range {
-                let value = sum[c][i] / max(weights[i], 1e-6)
-                a[c][i - range.lowerBound] = value
-                b[c][i - range.lowerBound] = mix[c][i] - value
+                data[c][i - range.lowerBound] = sum[c][i] / max(weights[i], 1e-6)
             }
         }
-        try lead.write(from: main)
-        try rest.write(from: other)
+        try file.write(from: buffer)
     }
 
     mutating func advance() {

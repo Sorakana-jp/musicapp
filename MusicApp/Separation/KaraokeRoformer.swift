@@ -2,97 +2,66 @@ import Accelerate
 import AVFoundation
 import Foundation
 import MLX
+import os
 
-/// BS-RoFormer karaoke（anvuew, GPL-3.0）の Swift / MLX 移植。曲からメインボーカルだけを取り出す
-///
-/// - 入力は「元の曲」（伴奏込み）。モデルの出力は「メインボーカル」
-///   （伴奏のないボーカルだけを入れると正しく分かれない。実際の曲で確認済み）
-/// - ハモリ = (元の曲 − メイン) を Demucs にかけて取り出したボーカル（呼び出し側で行う）
-/// - 構成：STFT（n_fft 2048, hop 512, 周期 Hann）→ 62 帯域に分けて 256 次元へ → 時間方向・周波数方向の
-///   Transformer を交互に 12 段 → 帯域ごとにマスクを推定 → 複素マスクを掛けて逆 STFT
-/// - 重みは元のチェックポイントから fp16 で書き出したもの。この並びの計算が、公開されている ONNX 版と
-///   一致することを確認済み（SNR 約 60dB）
-final class KaraokeRoformer: @unchecked Sendable {
+/// YingMusic-SVC の分離器。原曲を8秒ずつ処理し、2つの声を直接書き出す。
+final class KaraokeRoformer {
     static let nFFT = 2048
-    static let hop = 512
-    static let chunk = 352_800              // 1回に処理する長さ（8秒）
-    /// 高精度：半分ずつ重ねて2回計算し平均。高速：1秒だけ重ねる
-    static func overlap(for quality: HarmonyQuality) -> Int { quality == .accurate ? chunk / 2 : 44_100 }
-    private static let silenceDB: Float = -50     // 高速：ボーカルの最大値からこれ以下の区切りは計算しない
-    private static let dim = 256, heads = 8, dimHead = 64, depth = 12
-    private static let attentionBlock = 128 // 注意機構：キーをこの数ずつ区切って逐次計算（時間×時間の表を作らない）
-
-    enum ModelError: LocalizedError {
-        case missingModel
-        case invalidModel(String)
-
-        var errorDescription: String? {
-            switch self {
-            case .missingModel: "ハモリ分離モデルが見つかりません"
-            case .invalidModel(let reason): "ハモリ分離モデルを読み込めませんでした: \(reason)"
-            }
-        }
-    }
-
-    private let weights: [String: MLXArray]
-    private let bands: [Int]
-    private let freqs: [Float]
+    static let hop = 441
+    static let chunk = 352_800
+    static let heads = 8, dimHead = 64
+    static let attentionBlock = 128
+    let weights: YingWeights
     private let dft: RealDFT
     private let window: [Float]
 
     static func load() throws -> KaraokeRoformer {
-        guard let url = Bundle.main.url(forResource: "karaoke_roformer", withExtension: "safetensors") else {
-            throw ModelError.missingModel
-        }
-        let arrays = try loadArrays(url: url)
-        for name in ["bs0_w", "me61_w1", "L11_1_f2", "final_g", "rotary_freqs", "freqs_per_band"] where arrays[name] == nil {
-            throw ModelError.invalidModel(name)
-        }
-        return try KaraokeRoformer(weights: arrays)
+        try checkMemory(loading: true)
+        return try KaraokeRoformer()
     }
 
-    private init(weights: [String: MLXArray]) throws {
-        self.weights = weights
-        bands = weights["freqs_per_band"]!.asType(.float32).asArray(Float.self).map { Int($0.rounded()) }
-        freqs = weights["rotary_freqs"]!.asType(.float32).asArray(Float.self)
-        guard bands.count == 62, bands.reduce(0, +) == Self.nFFT / 2 + 1, freqs.count == Self.dimHead / 2 else {
-            throw ModelError.invalidModel("band layout")
-        }
+    // 97 MiB の特徴量を結合時に最大3個、さらに Attention / FFN と音声バッファを確保。
+    // 余裕のない状態での新しい窓の開始を避ける。MLX のキャッシュ制限とは別に確認する。
+    private static func checkMemory(loading: Bool) throws {
+        let available = Int(os_proc_available_memory())
+        let shared = HarmonyQuality.current.halfPrecision ? 150 : 300
+        let working = 6 * 97
+        let required = (working + (loading ? shared : 0)) * 1024 * 1024
+        if available > 0 && available < required { throw YingWeights.Failure.memory }
+    }
+
+    private init() throws {
+        weights = try YingWeights()
         dft = try RealDFT(length: Self.nFFT)
         window = (0..<Self.nFFT).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(Self.nFFT))) }
     }
 
     // MARK: - 分離（曲全体）
 
-    /// - Parameters:
-    ///   - mix: 元の曲（モデルの入力）
-    ///   - vocals: Demucs で取り出したボーカル（高速モードの無音判定だけに使う）
-    ///   - rest: 元の曲 − メイン（伴奏＋ハモリ）の書き出し先
-    func separate(mix: URL, vocals: URL, lead leadURL: URL, rest restURL: URL,
-                  quality: HarmonyQuality,
-                  progress: @escaping @Sendable (Double) -> Void) async throws {
+    func separate(mix: URL, lead leadURL: URL, backing backingURL: URL,
+                  progress: @escaping @Sendable (Double) -> Void) throws {
         let source = try SeparationPCM(mix)
-        let voice = try SeparationPCM(vocals)
-        let length = min(source.count, voice.count)
+        let length = source.count
         let settings = WAVSettings.pcm16(sampleRate: AudioLoader.targetFormat.sampleRate, channels: 2)
         let lead = try AVAudioFile(forWriting: leadURL, settings: settings,
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
         defer { lead.close() }
-        let rest = try AVAudioFile(forWriting: restURL, settings: settings,
+        let backing = try AVAudioFile(forWriting: backingURL, settings: settings,
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
-        defer { rest.close() }
+        defer { backing.close() }
 
         let C = Self.chunk
-        let O = Self.overlap(for: quality)
+        let halfOverlap = HarmonyQuality.current.halfOverlap
+        let O = halfOverlap ? C / 2 : 44_100
         let S = C - O
         // 前後に重ね分の余白を入れ、曲の頭と終わりも他の部分と同じ回数だけ計算されるようにする
-        let padFront = quality == .accurate ? O : 0
+        let padFront = halfOverlap ? O : 0
         let total = padFront + length
         let chunkCount = max(1, (max(total - O, 1) + S - 1) / S)
 
         // つなぎ方：高精度は三角窓で平均、高速は重ねた1秒だけ直線で切り替え
         let ramp: [Float] = (0..<C).map { i in
-            if quality == .accurate {
+            if halfOverlap {
                 return min(Float(i + 1), Float(C - i)) / Float(C / 2)
             }
             if i < O { return (Float(i) + 0.5) / Float(O) }
@@ -100,17 +69,15 @@ final class KaraokeRoformer: @unchecked Sendable {
             return 1
         }
 
-        // 無音判定（高速のみ）：Demucs のボーカルで判断
-        var vocalPeak: Float = 0
-        if quality == .fast { vocalPeak = try voice.peak(in: 0..<length) }
-        let silence = vocalPeak * powf(10, Self.silenceDB / 20)
-        var overlap = KaraokeOverlap(size: C, overlap: O)
+        var mainSum = KaraokeOverlap(size: C, overlap: O)
+        var backSum = KaraokeOverlap(size: C, overlap: O)
         for index in 0..<chunkCount {
             try Task.checkCancellation()
+            try Self.checkMemory(loading: false)
             let base = index * S
             let start = base - padFront              // 元の音の中での位置
             var w = ramp
-            if quality == .fast {
+            if !halfOverlap {
                 if index == 0 { for i in 0..<O { w[i] = 1 } }
                 if index == chunkCount - 1 { for i in (C - O)..<C { w[i] = 1 } }
             }
@@ -125,26 +92,28 @@ final class KaraokeRoformer: @unchecked Sendable {
                         dst.baseAddress!.advanced(by: lo - start).update(from: data[c], count: hi - lo)
                     }
                 }
-                var skip = false
-                if quality == .fast { skip = try voice.peak(in: lo..<hi) < silence }
-                var output: [[Float]]?
-                if !skip { output = try separateChunk(segment) }
-                overlap.append(output, window: w)
+                let voices = try separateChunk(segment)
+                mainSum.append(voices.lead, window: w)
+                backSum.append(voices.backing, window: w)
                 // 次の区間が加算される前に確定した部分だけを出力。最後は末尾まで含める。
                 let end = index == chunkCount - 1 ? hi : min(hi, start + S)
-                try overlap.write((lo - start)..<(end - start), mix: segment, lead: lead, rest: rest)
-                if index < chunkCount - 1 { overlap.advance() }
+                try mainSum.write((lo - start)..<(end - start), to: lead)
+                try backSum.write((lo - start)..<(end - start), to: backing)
+                if index < chunkCount - 1 {
+                    mainSum.advance()
+                    backSum.advance()
+                }
             }
             Memory.clearCache()
             progress(Double(index + 1) / Double(chunkCount))
         }
         guard lead.framePosition == AVAudioFramePosition(length),
-              rest.framePosition == AVAudioFramePosition(length) else { throw RenderError.failed }
+              backing.framePosition == AVAudioFramePosition(length) else { throw RenderError.failed }
     }
 
     // MARK: - 1区切り（STFT → モデル → 逆 STFT）
 
-    private func separateChunk(_ audio: [[Float]]) throws -> [[Float]] {
+    private func separateChunk(_ audio: [[Float]]) throws -> (lead: [[Float]], backing: [[Float]]) {
         let n = Self.nFFT, hop = Self.hop, half = n / 2
         let bins = half + 1
         let length = audio[0].count
@@ -168,12 +137,22 @@ final class KaraokeRoformer: @unchecked Sendable {
             }
         }
 
-        // モデル（GPU）
-        let maskArray = try forward(MLXArray(spec, [frames, rows * 2]))
-        eval(maskArray)
-        let mask = maskArray.asType(.float32).asArray(Float.self)
+        let features = try encode(MLXArray(spec, [frames, rows * 2]))
+        func voice(_ head: Int) throws -> [[Float]] {
+            let values = try mask(features, head: head)
+            return synthesize(spec, mask: values, frames: frames, length: length)
+        }
+        let lead = try voice(0)
+        try Task.checkCancellation()
+        let backing = try voice(1)
+        return (lead, backing)
+    }
 
-        // 複素マスクを掛けて逆 STFT（直流成分は 0）
+    private func synthesize(_ spec: [Float], mask: [Float], frames: Int, length: Int) -> [[Float]] {
+        let n = Self.nFFT, hop = Self.hop, half = n / 2
+        let bins = half + 1, rows = bins * 2
+        var frame = [Float](repeating: 0, count: n)
+        var re = [Float](repeating: 0, count: bins), im = re
         // 窓の重みは左右共通。推論後に確保し、次の区間には持ち越さない。
         var wsum = [Float](repeating: 0, count: length + n)
         var outputs = [[Float]]()
@@ -184,7 +163,7 @@ final class KaraokeRoformer: @unchecked Sendable {
                 for f in 0..<bins {
                     let k = base + (f * 2 + s) * 2
                     let xr = spec[k], xi = spec[k + 1], mr = mask[k], mi = mask[k + 1]
-                    re[f] = f == 0 ? 0 : xr * mr - xi * mi
+                    re[f] = xr * mr - xi * mi
                     im[f] = f == 0 ? 0 : xr * mi + xi * mr
                 }
                 im[half] = 0
@@ -222,132 +201,5 @@ final class KaraokeRoformer: @unchecked Sendable {
                 frame[i] = samples[source] * window[i]
             }
         }
-    }
-
-    // MARK: - ネットワーク
-
-    private func w(_ name: String) -> MLXArray {
-        guard let value = weights[name] else { fatalError("karaoke_roformer: missing weight \(name)") }
-        return value
-    }
-
-    private func rms(_ x: MLXArray, _ gamma: MLXArray) -> MLXArray {
-        let norm = sqrt(sum(x * x, axis: -1, keepDims: true))
-        return x / maximum(norm, MLXArray(Float(1e-12))) * MLXArray(Float(sqrt(Double(x.dim(-1))))) * gamma
-    }
-
-    /// 隣り合う2要素を回転する。(-y, x) の負号は小さい sin 表に移しておく。
-    static func rotaryTables(_ count: Int, freqs: [Float]) -> (MLXArray, MLXArray) {
-        var c = [Float](repeating: 0, count: count * dimHead), s = c
-        for t in 0..<count {
-            for j in 0..<(dimHead / 2) {
-                let angle = Float(t) * freqs[j]
-                let index = t * dimHead + 2 * j
-                let cosine = cosf(angle), sine = sinf(angle)
-                c[index] = cosine
-                c[index + 1] = cosine
-                s[index] = -sine
-                s[index + 1] = sine
-            }
-        }
-        return (MLXArray(c, [count, dimHead]), MLXArray(s, [count, dimHead]))
-    }
-
-    static func rope(_ x: MLXArray, _ c: MLXArray, _ signedSin: MLXArray) -> MLXArray {
-        let shape = x.shape
-        let pairs = x.reshaped(Array(shape.dropLast()) + [dimHead / 2, 2])
-        let parts = split(pairs, parts: 2, axis: -1)
-        let swapped = concatenated([parts[1], parts[0]], axis: -1).reshaped(shape)
-        return x * c + swapped * signedSin
-    }
-
-    /// 128キーずつ同じ順序で集計する。最初のブロックには補正する過去の集計値がない。
-    static func attention(_ queries: MLXArray, keys: MLXArray, values: MLXArray) -> MLXArray {
-        let n = keys.dim(2)
-        var start = min(attentionBlock, n)
-        var running: MLXArray
-        var denominator: MLXArray
-        var numerator: MLXArray
-        do {
-            let k = keys[0..., 0..., 0..<start]
-            let v = values[0..., 0..., 0..<start]
-            let scores = matmul(queries, k.transposed(0, 1, 3, 2))
-            running = scores.max(axis: -1, keepDims: true)
-            let p = exp(scores - running)
-            denominator = p.sum(axis: -1, keepDims: true)
-            numerator = matmul(p, v)
-        }
-        while start < n {
-            // 次のスコア行列を作る前に前回の中間配列を解放できるようにする。
-            eval(running, denominator, numerator)
-            let end = min(start + attentionBlock, n)
-            let k = keys[0..., 0..., start..<end]
-            let v = values[0..., 0..., start..<end]
-            let scores = matmul(queries, k.transposed(0, 1, 3, 2))
-            let newMax = maximum(running, scores.max(axis: -1, keepDims: true))
-            let p = exp(scores - newMax)
-            let correction = exp(running - newMax)
-            denominator = denominator * correction + p.sum(axis: -1, keepDims: true)
-            numerator = numerator * correction + matmul(p, v)
-            running = newMax
-            start = end
-        }
-        return numerator / denominator
-    }
-
-    /// Transformer 1段（注意 → FFN）。x は [まとまり, 長さ, 256]
-    private func block(_ x: MLXArray, _ q: String, _ c: MLXArray, _ s: MLXArray) -> MLXArray {
-        let b = x.dim(0), n = x.dim(1)
-        let h = rms(x, w(q + "_ng"))
-        let qkv = matmul(h, w(q + "_qkv")).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
-        let queries = Self.rope(qkv[0], c, s) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
-        let keys = Self.rope(qkv[1], c, s)
-        var out = Self.attention(queries, keys: keys, values: qkv[2])
-        let gates = sigmoid(matmul(h, w(q + "_gw")) + w(q + "_gb"))                // [b, n, H]
-        out = out * gates.transposed(0, 2, 1).expandedDimensions(axis: -1)
-        let y = matmul(out.transposed(0, 2, 1, 3).reshaped([b, n, Self.heads * Self.dimHead]), w(q + "_out")) + x
-        var f = matmul(rms(y, w(q + "_fg")), w(q + "_f1")) + w(q + "_f1b")
-        f = f * MLXArray(Float(0.5)) * (MLXArray(Float(1)) + erf(f * MLXArray(Float(1 / sqrt(2.0)))))
-        return matmul(f, w(q + "_f2")) + w(q + "_f2b") + y
-    }
-
-    /// x: [時間, 4100]（周波数×左右×実虚）→ 複素マスク（同じ並び）
-    private func forward(_ x: MLXArray) throws -> MLXArray {
-        let frames = x.dim(0)
-        // 1. 帯域ごとに 256 次元へ
-        var edges: [Int] = []
-        var total = 0
-        for n in bands.dropLast() { total += n * 4; edges.append(total) }
-        let segments = split(x, indices: edges, axis: -1)
-        var features: [MLXArray] = []
-        for (b, segment) in segments.enumerated() {
-            features.append(matmul(rms(segment, w("bs\(b)_g")), w("bs\(b)_w")) + w("bs\(b)_b"))
-        }
-        var h = stacked(features, axis: 1)                                          // [T, 62, 256]
-
-        // 2. 時間方向・周波数方向の Transformer
-        let (timeCos, timeSin) = Self.rotaryTables(frames, freqs: freqs)
-        let (freqCos, freqSin) = Self.rotaryTables(bands.count, freqs: freqs)
-        for i in 0..<Self.depth {
-            try Task.checkCancellation()
-            let byBand = h.transposed(1, 0, 2)                                      // [62, T, 256]
-            h = block(byBand, "L\(i)_0", timeCos, timeSin).transposed(1, 0, 2)     // [T, 62, 256]
-            eval(h)
-            h = block(h, "L\(i)_1", freqCos, freqSin)
-            eval(h)
-        }
-        h = rms(h, w("final_g"))
-
-        // 3. 帯域ごとのマスク（GLU）
-        let perBand = split(h, parts: bands.count, axis: 1)
-        var masks: [MLXArray] = []
-        for (b, feature) in perBand.enumerated() {
-            let t = tanh(matmul(feature.squeezed(axis: 1), w("me\(b)_w0")) + w("me\(b)_b0"))
-            let y = matmul(t, w("me\(b)_w1")) + w("me\(b)_b1")
-            let halves = split(y, parts: 2, axis: -1)
-            masks.append(halves[0] * sigmoid(halves[1]))
-        }
-        _ = frames
-        return concatenated(masks, axis: -1)
     }
 }

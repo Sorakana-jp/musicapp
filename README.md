@@ -102,4 +102,19 @@ builder ios build --profile development   # developmentプロファイルで署�
 |---|---|---|
 | `Resources/drone-v2.safetensors` | キー推定 | lvndry/drone（MIT） |
 | `Resources/swiftf0.safetensors` | ボーカルの音高推定 | lars76/swift-f0（MIT）の ONNX から重みを書き出したもの |
-| `Resources/karaoke_roformer.safetensors` | メイン／ハモリ分離 | anvuew/karaoke_bs_roformer（GPL-3.0・個人利用）のチェックポイントから重みを fp16 で書き出したもの |
+| `Resources/ying_v1_*.safetensors` | メイン／ハモリ分離 | [GiantAILab / YingMusic-SVC](https://huggingface.co/GiantAILab/YingMusic-SVC/blob/main/bs_roformer.ckpt)（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）。伴奏ヘッドを除外し、行列の転置・半精度化・分割を実施 |
+
+### ハモリ分離
+
+「ハモリ分離を実行」で原曲からメインとハモリを直接取り出す。楽器パートは従来の Demucs を使用。旧履歴は以前の音を再生できる。旧履歴で分離を再実行すると、新しい結果でその曲のメインとハモリを更新する。
+
+標準設定は8秒窓、1秒重ね、無音スキップなし。線形層はFP16、正規化・Attention・残差・音声処理はFP32。モデルは29ファイル（計約461 MiB）を同梱する。配布時は29個すべてが必要。通常は変換不要。
+
+開発時の切り替えは `MusicApp/Separation/SeparationModels.swift` の `HarmonyQuality.current` で行う。
+
+| 重み・計算 | 1秒重ね | 4秒重ね |
+|---|---|---|
+| 混合精度 | `.yingV1Mixed`（標準） | `.yingV1MixedOverlap` |
+| FP32 | `.yingV1Float` | `.yingV1FloatOverlap` |
+
+重ね幅だけの変更では重みの変換不要。FP32版にする場合は上記の元モデルを用意し、プロジェクト直下で NumPy のある Python を使い `python Tests/export_ying.py <bs_roformer.ckptのパス> --fp32` を実行する。混合精度に戻す場合は `--fp32` を省いて再変換する。重みと設定の精度が違う場合は分離を中止する。

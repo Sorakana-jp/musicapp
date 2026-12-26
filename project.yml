@@ -37,8 +37,10 @@ targets:
       - path: MusicApp
         excludes:
           - "Resources/**"
-      # キー推定モデル（drone-v2, MIT）をアプリ本体に同梱
+      # 推定モデルを同梱。旧ハモリ分離用の重みは配布しない。
       - path: MusicApp/Resources
+        excludes:
+          - "karaoke_roformer.safetensors"
         buildPhase: resources
     dependencies:
       - package: DemucsMLX

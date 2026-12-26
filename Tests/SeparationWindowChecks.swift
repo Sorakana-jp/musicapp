@@ -52,28 +52,36 @@ enum SeparationWindowChecks {
                             settings: WAVSettings.pcm16(sampleRate: 44_100, channels: 2),
                             commonFormat: .pcmFormatFloat32, interleaved: false)
         }
-        let lead = try file("lead"), rest = try file("rest")
+        let lead = try file("lead"), backing = try file("backing")
         let step = 8 - width
-        var overlap = KaraokeOverlap(size: 8, overlap: width)
-        let mix = [[Float]](repeating: [Float](repeating: 0.5, count: 8), count: 2)
+        var main = KaraokeOverlap(size: 8, overlap: width)
+        var back = KaraokeOverlap(size: 8, overlap: width)
+        func stereo(_ value: Float) -> [[Float]] {
+            [[Float](repeating: value, count: 8), [Float](repeating: -value, count: 8)]
+        }
         let window = [Float](repeating: 1, count: 8)
-        overlap.append(mix, window: window)
-        try overlap.write(0..<step, mix: mix, lead: lead, rest: rest)
-        overlap.advance()
-        overlap.append(nil, window: window)
-        try overlap.write(0..<8, mix: mix, lead: lead, rest: rest)
+        main.append(stereo(0.5), window: window)
+        back.append(stereo(0.125), window: window)
+        try main.write(0..<step, to: lead)
+        try back.write(0..<step, to: backing)
+        main.advance()
+        back.advance()
+        main.append(stereo(0), window: window)
+        back.append(stereo(0.375), window: window)
+        try main.write(0..<8, to: lead)
+        try back.write(0..<8, to: backing)
         lead.close()
-        rest.close()
-        for url in [lead.url, rest.url] {
+        backing.close()
+        for url in [lead.url, backing.url] {
             let pcm = try SeparationPCM(url)
             precondition(pcm.count == step + 8)
             let buffer = try pcm.read(0..<pcm.count)
             for i in 0..<pcm.count {
-                let main: Float = i < step ? 0.5 : (i < 8 ? 0.25 : 0)
-                let expected = url == lead.url ? main : 0.5 - main
-                for c in 0..<2 {
-                    precondition(abs(buffer.floatChannelData![c][i] - expected) < 0.0002)
-                }
+                let a: Float = i < step ? 0.5 : (i < 8 ? 0.25 : 0)
+                let b: Float = i < step ? 0.125 : (i < 8 ? 0.25 : 0.375)
+                let expected = url == lead.url ? a : b
+                precondition(abs(buffer.floatChannelData![0][i] - expected) < 0.0002)
+                precondition(abs(buffer.floatChannelData![1][i] + expected) < 0.0002)
             }
         }
     }

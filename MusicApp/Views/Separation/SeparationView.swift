@@ -9,7 +9,6 @@ struct SeparationView: View {
     @StateObject private var player = PlayerEngine()
 
     @State private var parts: Set<String> = []
-    @AppStorage("harmonyQuality") private var harmonyQuality: HarmonyQuality = .fast
     @State private var masterPosition = SavedMixerState.unityPosition
     @State private var volumes: [Float] = []
     @State private var muted: Set<Int> = []
@@ -77,20 +76,6 @@ struct SeparationView: View {
             Text("分離するパート")
         } footer: {
             Text("選ばなかったパートはOtherにまとめます")
-        }
-        if mode == .harmony { qualitySection }
-    }
-
-    private var qualitySection: some View {
-        Section {
-            Picker("処理方法", selection: $harmonyQuality) {
-                ForEach(HarmonyQuality.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("メインとハモリの分離")
-        } footer: {
-            Text(harmonyQuality.detail)
         }
     }
 
@@ -257,12 +242,11 @@ struct SeparationView: View {
     // MARK: - Helpers
 
     private func start() {
-        let mode = self.mode, parts = self.parts, source = self.source, harmonyQuality = self.harmonyQuality
+        let mode = self.mode, parts = self.parts, source = self.source
         Task {
             // ハモリの種類はキーに沿って判定するので、先にキーを推定しておく
             let key = mode == .harmony ? await model.ensureAnalysis()?.key : nil
-            separation.run(mode: mode, parts: parts, source: source, key: key,
-                           quality: harmonyQuality) { model.errorMessage = $0 }
+            separation.run(mode: mode, parts: parts, source: source, key: key) { model.errorMessage = $0 }
         }
     }
 

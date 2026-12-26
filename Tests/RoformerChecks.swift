@@ -5,11 +5,16 @@ import MLX
 
 enum RoformerChecks {
     static func run() throws {
+        precondition(HarmonyQuality(rawValue: "fast") == .fast)
+        precondition(HarmonyQuality(rawValue: "accurate") == .accurate)
+        precondition(HarmonyQuality.current != .fast && HarmonyQuality.current != .accurate)
+        precondition(YingWeights.bands.count == 62 && YingWeights.bands.reduce(0, +) == 1025)
+        precondition(1 + KaraokeRoformer.chunk / KaraokeRoformer.hop == 801)
         checkFrames()
         try checkDFT()
         defer { Memory.clearCache() }
         checkRotation()
-        for length in [62, 128, 129, 690] { checkAttention(length) }
+        for length in [62, 128, 129, 690, 801] { checkAttention(length) }
     }
 
     private static func checkFrames() {

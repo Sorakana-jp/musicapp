@@ -61,7 +61,6 @@ final class SeparationController: ObservableObject {
     }
 
     func run(mode: SeparationMode, parts: Set<String>, source: AudioSource, key: MusicalKey? = nil,
-             quality: HarmonyQuality = .fast,
              onError: @escaping (String) -> Void) {
         guard !phase.isRunning else { return }
         phase = .loading
@@ -73,7 +72,7 @@ final class SeparationController: ObservableObject {
                 var harmony: HarmonyResult?
                 var vocalPair: (lead: URL, backing: URL)?
                 if mode == .harmony {
-                    let split = try await splitVocals(files: files, source: source, quality: quality)
+                    let split = try await splitVocals(source: source)
                     vocalPair = split
                     files["vocals"] = nil
                     files["lead"] = split.lead
@@ -96,11 +95,11 @@ final class SeparationController: ObservableObject {
                                                      tracks: tracks, harmony: harmony)
                     onFinished?(SeparationRecord(sourceID: source.id, mode: mode, parts: parts, stems: stems,
                                                  lead: vocalPair?.lead, backing: vocalPair?.backing,
-                                                 quality: mode == .harmony ? quality : nil, harmony: harmony))
+                                                 quality: mode == .harmony ? .current : nil, harmony: harmony))
                 }
             } catch is CancellationError {
             } catch {
-                if !Task.isCancelled { onError("分離に失敗しました: \(String(describing: error))") }
+                if !Task.isCancelled { onError("分離に失敗しました: \(error.localizedDescription)") }
             }
             phase = .idle
             runningMode = nil
@@ -155,13 +154,12 @@ final class SeparationController: ObservableObject {
 
     // MARK: - メイン／ハモリ
 
-    private func splitVocals(files: [String: URL], source: AudioSource,
-                             quality: HarmonyQuality) async throws -> (lead: URL, backing: URL) {
+    private func splitVocals(source: AudioSource) async throws -> (lead: URL, backing: URL) {
+        let quality = HarmonyQuality.current
         // 同じ曲・同じ処理方法なら分離し直さない
         if let vocalSplit, vocalSplit.sourceID == source.id, vocalSplit.quality == quality {
             return (vocalSplit.lead, vocalSplit.backing)
         }
-        guard let vocals = files["vocals"] else { throw RenderError.failed }
         let mix = source.url
         #if targetEnvironment(simulator)
         throw SeparationError.simulator
@@ -176,35 +174,21 @@ final class SeparationController: ObservableObject {
         var completed = false
         defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
         let lead = directory.appendingPathComponent("lead").appendingPathExtension("wav")
-        let rest = directory.appendingPathComponent("rest").appendingPathExtension("wav")
+        let backing = directory.appendingPathComponent("backing.wav")
+        // 楽器の出力ファイルは残し、Demucs のモデルだけを先に解放する。
         self.separator = nil
         Self.limitCache()
         Memory.clearCache()
-        try await separateLead(mix: mix, vocals: vocals, lead: lead, rest: rest, quality: quality)
-        Memory.clearCache()
-        try Task.checkCancellation()
-
-        // ハモリ = rest を Demucs にかけて取り出したボーカル（メインが入力に無いので混ざらない）
-        let separator = try await loadedSeparator()
-        try Task.checkCancellation()
-        phase = .separating(0)
-        let backing = directory.appendingPathComponent("backing.wav")
-        try await DemucsStream.run(rest, using: separator, destinations: ["vocals": backing]) { [weak self] fraction in
-            Task { @MainActor in
-                guard let self, case .separating = self.phase else { return }
-                self.phase = .separating(fraction)
-            }
-        }
+        try await separateVoices(mix: mix, lead: lead, backing: backing)
         try Task.checkCancellation()
         completed = true
-        try? FileManager.default.removeItem(at: rest)
         vocalSplit = (source.id, quality, lead, backing)
         return (lead, backing)
         #endif
     }
 
-    // モデルをワーカー内だけで保持し、次の Demucs 読み込み前に解放する。
-    private func separateLead(mix: URL, vocals: URL, lead: URL, rest: URL, quality: HarmonyQuality) async throws {
+    // キャンセル時にも計算が終わるまでモデルをワーカー外に持ち出さない。
+    private func separateVoices(mix: URL, lead: URL, backing: URL) async throws {
         let report: @Sendable (Double) -> Void = { [weak self] fraction in
             Task { @MainActor in
                 guard let self, case .splittingVocals = self.phase else { return }
@@ -216,12 +200,13 @@ final class SeparationController: ObservableObject {
             let model: KaraokeRoformer
             do {
                 model = try KaraokeRoformer.load()
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 throw SeparationError.loadFailed(error.localizedDescription)
             }
             try Task.checkCancellation()
-            try await model.separate(mix: mix, vocals: vocals, lead: lead, rest: rest,
-                                     quality: quality, progress: report)
+            try model.separate(mix: mix, lead: lead, backing: backing, progress: report)
         }
         try await withTaskCancellationHandler {
             try await worker.value

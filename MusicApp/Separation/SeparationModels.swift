@@ -45,16 +45,16 @@ struct SeparationRecord {
     let harmony: HarmonyResult?
 }
 
-/// ハモリ分離の処理方法
-enum HarmonyQuality: String, CaseIterable, Identifiable, Hashable {
-    case fast, accurate
-    var id: String { rawValue }
-    var title: String { self == .fast ? "高速" : "高精度" }
-    var detail: String {
-        self == .fast
-            ? "区切りの重ねを1秒にして計算を約半分に。無音の区間は計算しません"
-            : "区切りを半分ずつ重ねて2回計算し平均します。時間は約2倍かかります"
-    }
+/// 履歴の旧IDも読み込む。別のモデルや精度の結果を新規分離に流用しない。
+enum HarmonyQuality: String, Hashable {
+    case fast, accurate  // 旧anvuew
+    case yingV1Mixed, yingV1MixedOverlap, yingV1Float, yingV1FloatOverlap
+
+    // 切り替えはここだけ。Float 版は重みも --fp32 で書き出す。
+    static let current: HarmonyQuality = .yingV1Mixed
+
+    var halfPrecision: Bool { self == .yingV1Mixed || self == .yingV1MixedOverlap }
+    var halfOverlap: Bool { self == .yingV1MixedOverlap || self == .yingV1FloatOverlap }
 }
 
 enum SeparationPhase: Equatable {
