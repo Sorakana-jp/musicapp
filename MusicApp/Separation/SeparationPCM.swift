@@ -1,6 +1,27 @@
 import Accelerate
 import AVFoundation
 
+enum SeparationOutputError: LocalizedError {
+    case buffer(String)
+    case length(String, expected: Int, actual: AVAudioFramePosition)
+    case file(String, Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .buffer(let name):
+            "\(name) の書き込み用バッファを確保できませんでした"
+        case .length(let name, let expected, let actual):
+            "\(name) の長さが原曲と一致しません（予定 \(expected) フレーム、実際 \(actual) フレーム）"
+        case .file(let operation, let error):
+            Self.fileMessage(operation, error as NSError)
+        }
+    }
+
+    private static func fileMessage(_ operation: String, _ error: NSError) -> String {
+        "\(operation)に失敗しました（\(error.localizedDescription)／\(error.domain) \(error.code)）"
+    }
+}
+
 /// 取り込み済みの CAF と分離済み WAV 専用。音源の長さに関係なく指定範囲だけ読む。
 final class SeparationPCM {
     private let file: AVAudioFile
@@ -14,6 +35,20 @@ final class SeparationPCM {
         }
         file = input
         count = Int(input.length)
+    }
+
+    static func verifyOutput(_ url: URL, expectedFrames: Int) throws {
+        let input: AVAudioFile
+        do {
+            input = try AVAudioFile(forReading: url)
+        } catch {
+            throw SeparationOutputError.file("\(url.lastPathComponent) の再読み込み", error)
+        }
+        defer { input.close() }
+        let actual = input.length
+        guard actual == AVAudioFramePosition(expectedFrames) else {
+            throw SeparationOutputError.length(url.lastPathComponent, expected: expectedFrames, actual: actual)
+        }
     }
 
     func read(_ range: Range<Int>) throws -> AVAudioPCMBuffer {
@@ -60,16 +95,26 @@ struct KaraokeOverlap {
 
     func write(_ range: Range<Int>, to file: AVAudioFile) throws {
         guard !range.isEmpty else { return }
-        let size = AVAudioFrameCount(range.count)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size),
-              let data = buffer.floatChannelData else { throw RenderError.failed }
-        buffer.frameLength = size
-        for c in 0..<2 {
-            for i in range {
-                data[c][i - range.lowerBound] = sum[c][i] / max(weights[i], 1e-6)
+        // MixExporter と同じ容量に制限し、末尾の長い区間でも作業領域を最大256 KiBにする。
+        let capacity = min(range.count, 32_768)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(capacity)),
+              let data = buffer.floatChannelData else {
+            throw SeparationOutputError.buffer(file.url.lastPathComponent)
+        }
+        for start in stride(from: range.lowerBound, to: range.upperBound, by: capacity) {
+            let end = min(start + capacity, range.upperBound)
+            buffer.frameLength = AVAudioFrameCount(end - start)
+            for c in 0..<2 {
+                for i in start..<end {
+                    data[c][i - start] = sum[c][i] / max(weights[i], 1e-6)
+                }
+            }
+            do {
+                try file.write(from: buffer)
+            } catch {
+                throw SeparationOutputError.file("\(file.url.lastPathComponent) の書き込み", error)
             }
         }
-        try file.write(from: buffer)
     }
 
     mutating func advance() {

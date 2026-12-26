@@ -14,7 +14,7 @@ enum RoformerChecks {
         try checkDFT()
         defer { Memory.clearCache() }
         checkRotation()
-        for length in [62, 128, 129, 690, 801] { checkAttention(length) }
+        for length in [62, 128, 129, 690, 801] { try checkAttention(length) }
     }
 
     private static func checkFrames() {
@@ -64,20 +64,21 @@ enum RoformerChecks {
         }
     }
 
-    private static func checkAttention(_ n: Int) {
-        // 本番と同じキー数で旧計算と比較。メモリを抑えるため1ヘッドに限定する。
-        func input(_ salt: Int) -> MLXArray {
-            let data = (0..<(n * 64)).map { Float(($0 * salt) % 101 - 50) / 64 }
-            return MLXArray(data, [1, 1, n, 64])
-        }
-        let q = input(13), k = input(17), v = input(23)
-        let actual = KaraokeRoformer.attention(q, keys: k, values: v).asArray(Float.self)
-        var peak = full([1, 1, n, 1], values: MLXArray(-Float.infinity))
-        var den = zeros([1, 1, n, 1])
-        var num = zeros([1, 1, n, 64])
+    private static func checkAttention(_ n: Int) throws {
+        // 本番と同じ転置を通し、バッチ・ヘッドの混同やスケールの重複も検出する。
+        let batch = n == 62 || n == 801 ? 2 : 1
+        let heads = n == 62 ? 8 : batch
+        let count = batch * n * 3 * heads * 64
+        let data = (0..<count).map { Float(($0 * 37) % 257 - 128) / 128 }
+        let qkv = MLXArray(data, [batch, n, 3, heads, 64]).transposed(2, 0, 3, 1, 4)
+        let q = qkv[0], k = qkv[1], v = qkv[2]
+        let scaled = q * MLXArray(Float(0.125))
+        var peak = full([batch, heads, n, 1], values: MLXArray(-Float.infinity))
+        var den = zeros([batch, heads, n, 1])
+        var num = zeros([batch, heads, n, 64])
         for start in stride(from: 0, to: n, by: 128) {
             let range = start..<min(n, start + 128)
-            let scores = matmul(q, k[0..., 0..., range].transposed(0, 1, 3, 2))
+            let scores = matmul(scaled, k[0..., 0..., range].transposed(0, 1, 3, 2))
             let next = maximum(peak, scores.max(axis: -1, keepDims: true))
             let p = exp(scores - next)
             let scale = exp(peak - next)
@@ -86,6 +87,19 @@ enum RoformerChecks {
             peak = next
             if range.upperBound < n { eval(peak, den, num) }
         }
-        precondition(actual == (num / den).asArray(Float.self))
+        let expected = (num / den).asArray(Float.self)
+        let legacy = KaraokeRoformer.attention(q, keys: k, values: v, preferFused: false)
+        precondition(legacy.asArray(Float.self) == expected)
+        let selected = KaraokeRoformer.attention(q, keys: k, values: v)
+        precondition(selected.shape == q.shape && selected.dtype == .float32)
+        let actual = selected.asArray(Float.self)
+        if Device.defaultDevice().deviceType == .gpu && KaraokeRoformer.useFusedAttention {
+            // 旧経路へのフォールバックだけでテストが通らないよう、融合版も直接実行。
+            let fused = try KaraokeRoformer.fusedAttention(q, keys: k, values: v)
+            try withError { eval(fused) }
+            precondition(actual == fused.asArray(Float.self))
+        }
+        // FP32 の加算順序が変わるので、融合版は絶対誤差で照合する。
+        for i in expected.indices { precondition(abs(actual[i] - expected[i]) < 0.00005) }
     }
 }

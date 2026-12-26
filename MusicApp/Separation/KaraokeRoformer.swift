@@ -11,7 +11,10 @@ final class KaraokeRoformer {
     static let chunk = 352_800
     static let heads = 8, dimHead = 64
     static let attentionBlock = 128
+    static let useFusedAttention = true
     let weights: YingWeights
+    let timeTables: (MLXArray, MLXArray)
+    let frequencyTables: (MLXArray, MLXArray)
     private let dft: RealDFT
     private let window: [Float]
 
@@ -31,7 +34,11 @@ final class KaraokeRoformer {
     }
 
     private init() throws {
-        weights = try YingWeights()
+        let model = try YingWeights()
+        weights = model
+        // 末尾もゼロ埋めで同じ長さになるため、回転表は曲ごとに一度だけ作る。
+        timeTables = Self.rotaryTables(1 + Self.chunk / Self.hop, freqs: model.frequencies)
+        frequencyTables = Self.rotaryTables(YingWeights.bands.count, freqs: model.frequencies)
         dft = try RealDFT(length: Self.nFFT)
         window = (0..<Self.nFFT).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(Self.nFFT))) }
     }
@@ -41,13 +48,29 @@ final class KaraokeRoformer {
     func separate(mix: URL, lead leadURL: URL, backing backingURL: URL,
                   progress: @escaping @Sendable (Double) -> Void) throws {
         let source = try SeparationPCM(mix)
+        try writeChunks(source, lead: leadURL, backing: backingURL, progress: progress)
+        try Task.checkCancellation()
+        // 書き込みハンドルを閉じてから、再生に使うWAV自体の長さを検証する。
+        try SeparationPCM.verifyOutput(leadURL, expectedFrames: source.count)
+        try SeparationPCM.verifyOutput(backingURL, expectedFrames: source.count)
+        progress(1)
+    }
+
+    private func writeChunks(_ source: SeparationPCM, lead leadURL: URL, backing backingURL: URL,
+                             progress: @Sendable (Double) -> Void) throws {
         let length = source.count
         let settings = WAVSettings.pcm16(sampleRate: AudioLoader.targetFormat.sampleRate, channels: 2)
-        let lead = try AVAudioFile(forWriting: leadURL, settings: settings,
-                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        func openOutput(_ url: URL) throws -> AVAudioFile {
+            do {
+                return try AVAudioFile(forWriting: url, settings: settings,
+                                       commonFormat: .pcmFormatFloat32, interleaved: false)
+            } catch {
+                throw SeparationOutputError.file("\(url.lastPathComponent) の作成", error)
+            }
+        }
+        let lead = try openOutput(leadURL)
         defer { lead.close() }
-        let backing = try AVAudioFile(forWriting: backingURL, settings: settings,
-                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        let backing = try openOutput(backingURL)
         defer { backing.close() }
 
         let C = Self.chunk
@@ -105,10 +128,11 @@ final class KaraokeRoformer {
                 }
             }
             Memory.clearCache()
-            progress(Double(index + 1) / Double(chunkCount))
+            if index + 1 < chunkCount {
+                // 画面は整数に丸めるため、長い曲でも検証前は100%を表示しない。
+                progress(min(0.99, Double(index + 1) / Double(chunkCount)))
+            }
         }
-        guard lead.framePosition == AVAudioFramePosition(length),
-              backing.framePosition == AVAudioFramePosition(length) else { throw RenderError.failed }
     }
 
     // MARK: - 1区切り（STFT → モデル → 逆 STFT）

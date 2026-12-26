@@ -32,8 +32,25 @@ extension KaraokeRoformer {
         return x * c + swapped * signedSin
     }
 
-    /// 128キーずつ同じ順序で集計する。最初のブロックには補正する過去の集計値がない。
-    static func attention(_ queries: MLXArray, keys: MLXArray, values: MLXArray) -> MLXArray {
+    /// 非対応時に全スコア行列を確保する汎用実装へ移らないよう、融合カーネルだけを要求する。
+    static func fusedAttention(_ queries: MLXArray, keys: MLXArray, values: MLXArray) throws -> MLXArray {
+        try withError {
+            MLXFast.scaledDotProductAttention(
+                queries: queries, keys: keys, values: values,
+                scale: 1 / sqrt(Float(dimHead)), mask: nil, forceFused: true
+            )
+        }
+    }
+
+    static func attention(_ q: MLXArray, keys: MLXArray, values: MLXArray,
+                          preferFused: Bool = useFusedAttention) -> MLXArray {
+        if preferFused, Device.defaultDevice().deviceType == .gpu,
+           let result = try? fusedAttention(q, keys: keys, values: values) {
+            return result
+        }
+
+        // CPU または融合カーネルが使えない場合は、従来どおり128キーずつ集計する。
+        let queries = q * MLXArray(1 / sqrt(Float(dimHead)))
         let n = keys.dim(2)
         var start = min(attentionBlock, n)
         var running: MLXArray
@@ -66,17 +83,17 @@ extension KaraokeRoformer {
         return numerator / denominator
     }
 
-    private func block(_ x: MLXArray, _ layer: YingWeights.Block, _ c: MLXArray, _ s: MLXArray) -> MLXArray {
+    private func block(_ x: MLXArray, _ layer: YingWeights.Block, _ c: MLXArray, _ s: MLXArray) throws -> MLXArray {
         let b = x.dim(0), n = x.dim(1)
         let h = rms(x, layer.norm)
         let qkv = layer.qkv(h).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
-        let queries = Self.rope(qkv[0], c, s) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
+        let queries = Self.rope(qkv[0], c, s)
         let keys = Self.rope(qkv[1], c, s)
         let attended = Self.attention(queries, keys: keys, values: qkv[2])
         let gates = sigmoid(layer.gate(h)).transposed(0, 2, 1).expandedDimensions(axis: -1)
         let gated = (attended * gates).transposed(0, 2, 1, 3).reshaped([b, n, YingWeights.width])
         let y = layer.output(gated) + x
-        eval(y)
+        try withError { eval(y) }
         let f = layer.expand(rms(y, layer.feedNorm))
         let gelu = f * MLXArray(Float(0.5)) * (MLXArray(Float(1)) + erf(f * MLXArray(Float(1 / sqrt(2.0)))))
         return layer.reduce(gelu) + y
@@ -90,7 +107,7 @@ extension KaraokeRoformer {
         for start in stride(from: 0, to: x.dim(0), by: batch) {
             try Task.checkCancellation()
             let end = min(start + batch, x.dim(0))
-            let piece = block(x[start..<end, 0..., 0...], layer, tables.0, tables.1)
+            let piece = try block(x[start..<end, 0..., 0...], layer, tables.0, tables.1)
             eval(piece)
             results.append(piece)
         }
@@ -111,11 +128,9 @@ extension KaraokeRoformer {
             band.project(rms(segments[i], band.gamma))
         }, axis: 1)
         eval(h)
-        let time = Self.rotaryTables(x.dim(0), freqs: weights.frequencies)
-        let frequency = Self.rotaryTables(bands.count, freqs: weights.frequencies)
         for layer in weights.layers {
-            h = try batched(h.transposed(1, 0, 2), layer.time, batch: 4, tables: time)
-            h = try batched(h.transposed(1, 0, 2), layer.frequency, batch: 48, tables: frequency)
+            h = try batched(h.transposed(1, 0, 2), layer.time, batch: 4, tables: timeTables)
+            h = try batched(h.transposed(1, 0, 2), layer.frequency, batch: 48, tables: frequencyTables)
         }
         h = rms(h, weights.finalNorm)
         eval(h)
@@ -127,10 +142,10 @@ extension KaraokeRoformer {
         let bands = YingWeights.bands
         let parts = split(features, parts: bands.count, axis: 1)
         var masks: [MLXArray] = []
-        for start in stride(from: 0, to: bands.count, by: YingWeights.bandsPerFile) {
+        for shard in weights.headShards[head] {
             try Task.checkCancellation()
-            let file = try YingWeights.Shard("head\(head)_\(start)")
-            for i in start..<min(start + YingWeights.bandsPerFile, bands.count) {
+            let file = try YingWeights.Shard(url: shard.url)
+            for i in shard.bands {
                 let key = "me\(i)_"
                 let expand = try YingWeights.Linear(file, key + "w0", 512, 2048, bias: key + "b0")
                 let project = try YingWeights.Linear(file, key + "w1", 2048, bands[i] * 8, bias: key + "b1")

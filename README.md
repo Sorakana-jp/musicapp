@@ -110,6 +110,8 @@ builder ios build --profile development   # developmentプロファイルで署�
 
 標準設定は8秒窓、1秒重ね、無音スキップなし。線形層はFP16、正規化・Attention・残差・音声処理はFP32。モデルは29ファイル（計約461 MiB）を同梱する。配布時は29個すべてが必要。通常は変換不要。
 
+GPUではMLXの融合Attentionを使い、CPUや融合カーネルを選べない場合は従来の128キーずつの計算に戻る。出力用の重みは引き続き最大8帯域ずつ読み込む。開発時に従来の計算と比較するには、`MusicApp/Separation/KaraokeRoformer.swift` の `useFusedAttention` を `false` に変更する。モデルの再変換は不要。
+
 開発時の切り替えは `MusicApp/Separation/SeparationModels.swift` の `HarmonyQuality.current` で行う。
 
 | 重み・計算 | 1秒重ね | 4秒重ね |

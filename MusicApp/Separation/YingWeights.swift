@@ -27,9 +27,17 @@ struct YingWeights {
     struct Shard {
         private let tensors: [String: MLXArray]
 
-        init(_ name: String) throws {
+        static func resource(_ name: String) throws -> URL {
             guard let url = Bundle.main.url(forResource: "ying_v1_\(name)", withExtension: "safetensors")
             else { throw Failure.missing(name) }
+            return url
+        }
+
+        init(_ name: String) throws {
+            try self.init(url: Self.resource(name))
+        }
+
+        init(url: URL) throws {
             tensors = try loadArrays(url: url)
         }
 
@@ -89,8 +97,16 @@ struct YingWeights {
     let frequencies: [Float]
     let layers: [(time: Block, frequency: Block)]
     let finalNorm: MLXArray
+    // 各窓で再利用するのは場所と帯域だけ。出力用の重み自体は保持しない。
+    let headShards: [[(bands: Range<Int>, url: URL)]]
 
     init() throws {
+        headShards = try (0..<2).map { head in
+            try stride(from: 0, to: Self.bands.count, by: Self.bandsPerFile).map { start in
+                let end = min(start + Self.bandsPerFile, Self.bands.count)
+                return (start..<end, try Shard.resource("head\(head)_\(start)"))
+            }
+        }
         let file = try Shard("input")
         frequencies = try file.tensor("rotary", [32], rotary: true).asArray(Float.self)
         finalNorm = try file.tensor("final", [Self.width]).asType(.float32)

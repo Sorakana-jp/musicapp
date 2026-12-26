@@ -324,8 +324,12 @@ final class SeparationController: ObservableObject {
                 url = rest[0]
             } else {
                 url = FileStore.newStemDirectory().appendingPathComponent(name).appendingPathExtension("wav")
-                try MixExporter.export(tracks: rest, gains: Array(repeating: 1, count: rest.count),
-                                       format: .wav, to: url)
+                do {
+                    try MixExporter.export(tracks: rest, gains: Array(repeating: 1, count: rest.count),
+                                           format: .wav, to: url)
+                } catch {
+                    throw SeparationOutputError.file("\(name) の合成", error)
+                }
             }
             tracks.append(StemTrack(name: name, icon: isKaraoke ? "guitars" : StemIO.info(for: "other").icon,
                                     url: url))
