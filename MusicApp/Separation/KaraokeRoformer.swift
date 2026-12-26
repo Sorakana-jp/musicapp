@@ -12,6 +12,8 @@ final class KaraokeRoformer {
     static let heads = 8, dimHead = 64
     static let attentionBlock = 128
     static let useFusedAttention = true
+    static let useCompiledLayers = true
+    let kernels: YingKernels
     let weights: YingWeights
     let timeTables: (MLXArray, MLXArray)
     let frequencyTables: (MLXArray, MLXArray)
@@ -34,6 +36,9 @@ final class KaraokeRoformer {
     }
 
     private init() throws {
+        let optimize = Self.useCompiledLayers && HarmonyQuality.current.halfPrecision
+        kernels = optimize && Device.defaultDevice().deviceType == .gpu ? YingKernels.checked() : .standard
+        try Task.checkCancellation()
         let model = try YingWeights()
         weights = model
         // 末尾もゼロ埋めで同じ長さになるため、回転表は曲ごとに一度だけ作る。
@@ -41,6 +46,9 @@ final class KaraokeRoformer {
         frequencyTables = Self.rotaryTables(YingWeights.bands.count, freqs: model.frequencies)
         dft = try RealDFT(length: Self.nFFT)
         window = (0..<Self.nFFT).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(Self.nFFT))) }
+        #if DEBUG
+        print("YingMusic \(Device.defaultDevice().deviceType) \(kernels)")
+        #endif
     }
 
     // MARK: - 分離（曲全体）
@@ -161,7 +169,13 @@ final class KaraokeRoformer {
             }
         }
 
+        #if DEBUG
+        let start = ContinuousClock.now
+        #endif
         let features = try encode(MLXArray(spec, [frames, rows * 2]))
+        #if DEBUG
+        let encoded = ContinuousClock.now
+        #endif
         func voice(_ head: Int) throws -> [[Float]] {
             let values = try mask(features, head: head)
             return synthesize(spec, mask: values, frames: frames, length: length)
@@ -169,6 +183,9 @@ final class KaraokeRoformer {
         let lead = try voice(0)
         try Task.checkCancellation()
         let backing = try voice(1)
+        #if DEBUG
+        print("YingMusic encoder \(start.duration(to: encoded)), voices \(encoded.duration(to: ContinuousClock.now))")
+        #endif
         return (lead, backing)
     }
 

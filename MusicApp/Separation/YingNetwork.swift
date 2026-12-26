@@ -1,10 +1,71 @@
 import Foundation
 import MLX
 
+/// 線形層間の変換と要素ごとの計算だけを融合する。重みや曲の配列は保持しない。
+struct YingKernels {
+    let gelu, hyperbolicTangent, normalization: Bool
+    static let standard = YingKernels(gelu: false, hyperbolicTangent: false, normalization: false)
+
+    static func exactGELU(_ f: MLXArray) -> MLXArray {
+        f * MLXArray(Float(0.5)) * (MLXArray(Float(1)) + erf(f * MLXArray(Float(1 / sqrt(2.0)))))
+    }
+
+    static let fusedGELU = MLX.compile(shapeless: true) { (x: MLXArray) -> MLXArray in
+        YingKernels.exactGELU(x.asType(.float32)).asType(.float16)
+    }
+
+    static let fusedTanh = MLX.compile(shapeless: true) { (x: MLXArray) -> MLXArray in
+        tanh(x.asType(.float32)).asType(.float16)
+    }
+
+    // ノルムの集計順とゼロ除算の防止は従来どおり。最後の512次元にだけ適用。
+    static let fusedNorm = MLX.compile(shapeless: true) {
+        (x: MLXArray, divisor: MLXArray, gamma: MLXArray) -> MLXArray in
+        let scale = MLXArray(Float(sqrt(Double(YingWeights.width))))
+        return (x / divisor * scale * gamma).asType(.float16)
+    }
+
+    // 小さい入力で実際に評価し、利用できないもの、丸め後に差が出たものだけ元の経路に戻す。
+    private static func matches(_ reference: MLXArray, _ candidate: () -> MLXArray) -> Bool {
+        do {
+            let output = try withError { candidate() }
+            guard output.shape == reference.shape, output.dtype == reference.dtype else { return false }
+            try withError { eval(reference, output) }
+            return reference.asArray(Float.self) == output.asArray(Float.self)
+        } catch {
+            return false
+        }
+    }
+
+    static func checked() -> YingKernels {
+        // 符号ごとに指数31（NaN と無限大）を除いた全ての有限 FP16 値。
+        let values = (0..<(31 * 2048)).map { i -> Float in
+            let bits = UInt16(i < 0x7c00 ? i : i + 0x0400)
+            return Float(Swift.Float16(bitPattern: bits))
+        }
+        let x = MLXArray(values, [1, 31, 2048]).asType(.float16)
+        let gelu = matches(exactGELU(x.asType(.float32)).asType(.float16)) { fusedGELU(x) }
+        let matrix = x.reshaped([31, 2048])
+        let tangent = matches(tanh(matrix.asType(.float32)).asType(.float16)) { fusedTanh(matrix) }
+        let width = YingWeights.width
+        let samples = (0..<(6 * width)).map { $0 < width ? Float(0) : Float($0 % 101 - 50) / 64 }
+        let h = MLXArray(samples, [3, 2, width]).transposed(1, 0, 2)
+        let gamma = MLXArray((0..<width).map { Float($0 % 63 + 1) / 32 })
+        let divisor = maximum(sqrt(sum(h * h, axis: -1, keepDims: true)), MLXArray(Float(1e-12)))
+        let ref = h / divisor * MLXArray(Float(sqrt(Double(width)))) * gamma
+        let norm = matches(ref.asType(.float16)) { fusedNorm(h, divisor, gamma) }
+        return YingKernels(gelu: gelu, hyperbolicTangent: tangent, normalization: norm)
+    }
+}
+
 extension KaraokeRoformer {
-    private func rms(_ x: MLXArray, _ gamma: MLXArray) -> MLXArray {
+    private func rms(_ x: MLXArray, _ gamma: MLXArray, beforeLinear: Bool = false) -> MLXArray {
         let norm = sqrt(sum(x * x, axis: -1, keepDims: true))
-        return x / maximum(norm, MLXArray(Float(1e-12))) * MLXArray(Float(sqrt(Double(x.dim(-1))))) * gamma
+        let divisor = maximum(norm, MLXArray(Float(1e-12)))
+        if beforeLinear && kernels.normalization {
+            return YingKernels.fusedNorm(x, divisor, gamma)
+        }
+        return x / divisor * MLXArray(Float(sqrt(Double(x.dim(-1))))) * gamma
     }
 
     /// 隣り合う2要素を回転する。(-y, x) の負号は小さい sin 表に移しておく。
@@ -83,19 +144,25 @@ extension KaraokeRoformer {
         return numerator / denominator
     }
 
+    // ヘッド軸を戻してからゲートを掛け、末尾2軸をそのまま結合する。
+    static func applyGates(_ attended: MLXArray, logits: MLXArray) -> MLXArray {
+        let gates = sigmoid(logits).expandedDimensions(axis: -1)
+        let values = attended.transposed(0, 2, 1, 3) * gates
+        return values.reshaped([logits.dim(0), logits.dim(1), YingWeights.width])
+    }
+
     private func block(_ x: MLXArray, _ layer: YingWeights.Block, _ c: MLXArray, _ s: MLXArray) throws -> MLXArray {
         let b = x.dim(0), n = x.dim(1)
-        let h = rms(x, layer.norm)
+        let h = rms(x, layer.norm, beforeLinear: true).asType(layer.qkv.matrix.dtype)
         let qkv = layer.qkv(h).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
         let queries = Self.rope(qkv[0], c, s)
         let keys = Self.rope(qkv[1], c, s)
         let attended = Self.attention(queries, keys: keys, values: qkv[2])
-        let gates = sigmoid(layer.gate(h)).transposed(0, 2, 1).expandedDimensions(axis: -1)
-        let gated = (attended * gates).transposed(0, 2, 1, 3).reshaped([b, n, YingWeights.width])
+        let gated = Self.applyGates(attended, logits: layer.gate(h))
         let y = layer.output(gated) + x
         try withError { eval(y) }
-        let f = layer.expand(rms(y, layer.feedNorm))
-        let gelu = f * MLXArray(Float(0.5)) * (MLXArray(Float(1)) + erf(f * MLXArray(Float(1 / sqrt(2.0)))))
+        let f = layer.expand.project(rms(y, layer.feedNorm, beforeLinear: true))
+        let gelu = kernels.gelu ? YingKernels.fusedGELU(f) : YingKernels.exactGELU(f.asType(.float32))
         return layer.reduce(gelu) + y
     }
 
@@ -108,7 +175,7 @@ extension KaraokeRoformer {
             try Task.checkCancellation()
             let end = min(start + batch, x.dim(0))
             let piece = try block(x[start..<end, 0..., 0...], layer, tables.0, tables.1)
-            eval(piece)
+            try withError { eval(piece) }
             results.append(piece)
         }
         let result = concatenated(results, axis: 0)
@@ -149,10 +216,11 @@ extension KaraokeRoformer {
                 let key = "me\(i)_"
                 let expand = try YingWeights.Linear(file, key + "w0", 512, 2048, bias: key + "b0")
                 let project = try YingWeights.Linear(file, key + "w1", 2048, bands[i] * 8, bias: key + "b1")
-                let y = project(tanh(expand(parts[i].squeezed(axis: 1))))
+                let x = expand.project(parts[i].squeezed(axis: 1))
+                let y = project(kernels.hyperbolicTangent ? YingKernels.fusedTanh(x) : tanh(x.asType(.float32)))
                 let halves = split(y, parts: 2, axis: -1)
                 let part = halves[0] * sigmoid(halves[1])
-                eval(part)
+                try withError { eval(part) }
                 masks.append(part)
             }
         }

@@ -14,7 +14,43 @@ enum RoformerChecks {
         try checkDFT()
         defer { Memory.clearCache() }
         checkRotation()
+        try checkLayers()
         for length in [62, 128, 129, 690, 801] { try checkAttention(length) }
+    }
+
+    private static func checkLayers() throws {
+        let selected = YingKernels.checked()
+        // 初期照合と違う形状で、時間軸・帯域軸・端数バッチを検査。
+        for (batch, length) in [(2, 801), (3, 62)] {
+            let data = (0..<(batch * length * 512)).map { Float($0 % 263 - 131) / 32 }
+            let x = MLXArray(data, [batch, length, 512])
+            let attended = x.reshaped([batch, length, 8, 64]).transposed(0, 2, 1, 3)
+            let logits = x[0..., 0..., 0..<8]
+            let old = attended * sigmoid(logits).transposed(0, 2, 1).expandedDimensions(axis: -1)
+            let expected = old.transposed(0, 2, 1, 3).reshaped(x.shape)
+            let gated = KaraokeRoformer.applyGates(attended, logits: logits)
+            precondition(gated.asArray(Float.self) == expected.asArray(Float.self))
+            if selected.normalization {
+                let scale = MLXArray(Float(sqrt(512.0)))
+                let gamma = MLXArray(Array(data.prefix(512)))
+                let d = sqrt(sum(x * x, axis: -1, keepDims: true))
+                let normalized = try withError { YingKernels.fusedNorm(x, d, gamma) }
+                let ref = (x / d * scale * gamma).asType(.float16)
+                precondition(normalized.asArray(Float.self) == ref.asArray(Float.self))
+            }
+            let f = x.asType(.float16)
+            if selected.gelu {
+                let actual = try withError { YingKernels.fusedGELU(f) }
+                let ref = YingKernels.exactGELU(f.asType(.float32)).asType(.float16)
+                precondition(actual.asArray(Float.self) == ref.asArray(Float.self))
+            }
+            if selected.hyperbolicTangent {
+                let matrix = f.reshaped([batch * length, 512])
+                let actual = try withError { YingKernels.fusedTanh(matrix) }
+                let ref = tanh(matrix.asType(.float32)).asType(.float16)
+                precondition(actual.asArray(Float.self) == ref.asArray(Float.self))
+            }
+        }
     }
 
     private static func checkFrames() {

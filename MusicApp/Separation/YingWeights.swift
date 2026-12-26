@@ -59,10 +59,15 @@ struct YingWeights {
             self.bias = try bias.map { try file.tensor($0, [output]) }
         }
 
-        func callAsFunction(_ x: MLXArray) -> MLXArray {
+        // 次が融合した活性化関数なら、Float32 への変換はその中で行う。
+        func project(_ x: MLXArray) -> MLXArray {
             var y = matmul(x.asType(matrix.dtype), matrix)
             if let bias { y = y + bias }
-            return y.asType(.float32)
+            return y
+        }
+
+        func callAsFunction(_ x: MLXArray) -> MLXArray {
+            project(x).asType(.float32)
         }
     }
 

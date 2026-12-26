@@ -112,6 +112,8 @@ builder ios build --profile development   # developmentプロファイルで署�
 
 GPUではMLXの融合Attentionを使い、CPUや融合カーネルを選べない場合は従来の128キーずつの計算に戻る。出力用の重みは引き続き最大8帯域ずつ読み込む。開発時に従来の計算と比較するには、`MusicApp/Separation/KaraokeRoformer.swift` の `useFusedAttention` を `false` に変更する。モデルの再変換は不要。
 
+混合精度のGPU実行では、線形層の間のGELU・tanh・正規化の一部をMLXでまとめて計算する。開始時に従来の計算と照合し、一致した処理だけを使う。GELUとtanhは有限のFP16入力全種、正規化は小さなテスト用配列で確認する。個別の演算に戻す場合は `KaraokeRoformer.swift` の `useCompiledLayers` を `false` にする。Debugビルドではコンソールの `YingMusic` に使用設定と8秒窓ごとの処理時間を記録する。
+
 開発時の切り替えは `MusicApp/Separation/SeparationModels.swift` の `HarmonyQuality.current` で行う。
 
 | 重み・計算 | 1秒重ね | 4秒重ね |
