@@ -61,23 +61,23 @@ final class PlayerEngine: ObservableObject {
     private var loadedURLs: [URL] = []
     private var watchdog: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
+    private var resumeAfterInterruption = false
+    private static weak var nowPlayingPlayer: PlayerEngine?
 
     init() {
         for node in [clickNode, submix, timePitch] as [AVAudioNode] {
             engine.attach(node)
         }
         applyMetronome()
-        setupRemoteCommands()
-        // 出力先の変更や割り込み（重い処理・他アプリ）でエンジンが止まったら立て直す
+        // 出力先の変更と、他のアプリへの音声の引き渡しは別々に扱う。
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                             queue: .main) { [weak self] _ in
             Task { @MainActor in self?.recoverEngine() }
         })
-        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
-                                            queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.recoverEngine() }
-        })
+        observers += PlaybackInterruption.observe { [weak self] event in
+            self?.handleInterruption(event)
+        }
     }
 
     deinit {
@@ -86,24 +86,42 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - ロック画面・コントロールセンター
 
-    private func setupRemoteCommands() {
+    // 画面ごとにコマンドを重複登録せず、最後に実際に再生したプレイヤーだけを操作する。
+    private static let registerRemoteCommands: Void = {
         let commands = MPRemoteCommandCenter.shared()
-        commands.playCommand.addTarget { [weak self] _ in self?.play(); return .success }
-        commands.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success }
-        commands.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success }
-        commands.skipForwardCommand.preferredIntervals = [5]
-        commands.skipForwardCommand.addTarget { [weak self] _ in self?.skip(5); return .success }
-        commands.skipBackwardCommand.preferredIntervals = [5]
-        commands.skipBackwardCommand.addTarget { [weak self] _ in self?.skip(-5); return .success }
-        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            self?.seek(to: event.positionTime)
+        commands.playCommand.addTarget { _ in
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.play() }
             return .success
         }
-    }
+        commands.pauseCommand.addTarget { _ in
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.pause() }
+            return .success
+        }
+        commands.togglePlayPauseCommand.addTarget { _ in
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.togglePlay() }
+            return .success
+        }
+        commands.skipForwardCommand.preferredIntervals = [5]
+        commands.skipForwardCommand.addTarget { _ in
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.skip(5) }
+            return .success
+        }
+        commands.skipBackwardCommand.preferredIntervals = [5]
+        commands.skipBackwardCommand.addTarget { _ in
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.skip(-5) }
+            return .success
+        }
+        commands.changePlaybackPositionCommand.addTarget { event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let time = event.positionTime
+            Task { @MainActor in PlayerEngine.nowPlayingPlayer?.seek(to: time) }
+            return .success
+        }
+    }()
 
     /// 再生状態・位置・曲名をロック画面・コントロールセンターに反映する
     private func updateNowPlayingInfo() {
+        guard Self.nowPlayingPlayer === self else { return }
         guard isLoaded, nowPlayingTitle != nil else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -128,15 +146,9 @@ final class PlayerEngine: ObservableObject {
 
     /// 複数トラック（分離したパートなど）を同時再生用に読み込む
     func load(urls: [URL], title: String? = nil) throws {
-        if let title { nowPlayingTitle = title }
-        // 同じ音を読み込み直すとき（タブを切り替えて戻ったときなど）は位置を引き継ぐ
+        unload()
+        nowPlayingTitle = title
         let resume = Self.resumeFrames[urls] ?? 0
-        stopNodes()
-        stopTimer()
-        engine.stop()
-        isPlaying = false
-
-        try? AVAudioSession.sharedInstance().setActive(true)
         let newFiles = try urls.map { try AVAudioFile(forReading: $0) }
         guard let first = newFiles.first else { throw AudioLoaderError.unsupported }
         let format = first.processingFormat
@@ -157,27 +169,18 @@ final class PlayerEngine: ObservableObject {
         engine.connect(clickNode, to: submix, format: format)
         engine.connect(submix, to: timePitch, format: format)
         engine.connect(timePitch, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-
         updateClickVolume()
         duration = Double(length) / sampleRate
         startFrame = min(resume, length)
         currentTime = Double(startFrame) / sampleRate
         loadedURLs = urls
         isLoaded = true
-        updateNowPlayingInfo()
     }
 
     /// 曲なしでクリックだけ鳴らす（練習タブのメトロノームを音源なしで使うとき）。
     /// 長さは 30 分で、最後まで行ったら頭に戻って鳴り続ける
     func loadFree(duration seconds: Double = 1800) throws {
-        stopNodes()
-        stopTimer()
-        engine.stop()
-        isPlaying = false
-        try? AVAudioSession.sharedInstance().setActive(true)
-
+        unload()
         let format = AudioLoader.targetFormat
         for player in players { engine.detach(player) }
         players = []
@@ -190,9 +193,6 @@ final class PlayerEngine: ObservableObject {
         engine.connect(clickNode, to: submix, format: format)
         engine.connect(submix, to: timePitch, format: format)
         engine.connect(timePitch, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-
         updateClickVolume()
         duration = seconds
         startFrame = 0
@@ -211,26 +211,40 @@ final class PlayerEngine: ObservableObject {
 
     func teardown() {
         if isLoaded, !loadedURLs.isEmpty { Self.resumeFrames[loadedURLs] = isPlaying ? currentFrame() : startFrame }
-        watchdog?.cancel()
-        watchdog = nil
-        stopNodes()
-        stopTimer()
-        engine.stop()
-        isPlaying = false
+        unload()
+    }
+
+    private func unload() {
+        resumeAfterInterruption = false
+        stopPlayback()
         isLoaded = false
         nowPlayingTitle = nil
-        updateNowPlayingInfo()
+        if Self.nowPlayingPlayer === self {
+            Self.nowPlayingPlayer = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
     }
 
     func togglePlay() { isPlaying ? pause() : play() }
 
     func play() {
         guard isLoaded, !isPlaying, length > 0 else { return }
-        if startFrame >= length { startFrame = 0 }
-        if !engine.isRunning {
-            try? AVAudioSession.sharedInstance().setActive(true)
-            try? engine.start()
+        resumeAfterInterruption = false
+        if startFrame >= length {
+            startFrame = 0
+            currentTime = 0
         }
+        // 曲の読み込みやシークだけでは他アプリの音を止めない。
+        guard (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
+        do {
+            try engine.start()
+        } catch {
+            engine.stop()
+            Self.releaseSessionIfIdle()
+            return
+        }
+        _ = Self.registerRemoteCommands
+        Self.nowPlayingPlayer = self
         startNodes()
     }
 
@@ -264,51 +278,94 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    func handleInterruption(_ event: PlaybackInterruption) {
+        switch event {
+        case .began:
+            guard isPlaying else { return }
+            resumeAfterInterruption = true
+            savePosition()
+            // iOS が既にセッションを無効にしている。
+            stopPlayback(releaseSession: false)
+        case .ended(let shouldResume):
+            guard resumeAfterInterruption else { return }
+            resumeAfterInterruption = false
+            guard shouldResume, Self.nowPlayingPlayer === self,
+                  !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return }
+            play()
+        }
+    }
+
     private func recoverEngine() {
-        guard isLoaded, !engine.isRunning || isPlaying else { return }
+        guard isPlaying, !engine.isRunning else { return }
         restartEngine()
     }
 
     private func restartEngine() {
+        guard isPlaying else { return }
+        // 出力先の変更通知や無音監視が割り込み通知より先に届く場合もある。
+        if AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint {
+            handleInterruption(.began)
+            return
+        }
+        savePosition()
+        stopPlayback(releaseSession: false)
+        do {
+            try engine.start()
+        } catch {
+            Self.releaseSessionIfIdle()
+            return
+        }
+        // 立て直しは一度だけ。再び無音監視を始めると再起動を繰り返す。
+        schedule(from: startFrame)
+        for player in players { player.play() }
+        clickNode.play()
+        isPlaying = true
+        startTimer()
+    }
+
+    private func savePosition() {
+        startFrame = currentFrame()
+        currentTime = Double(startFrame) / sampleRate
+    }
+
+    private static func releaseSessionIfIdle() {
+        guard playingCount == 0 else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func stopPlayback(releaseSession: Bool = true) {
         let wasPlaying = isPlaying
-        if wasPlaying { startFrame = currentFrame() }
+        watchdog?.cancel()
+        watchdog = nil
         stopNodes()
         stopTimer()
-        isPlaying = false
         engine.stop()
-        try? AVAudioSession.sharedInstance().setActive(true)
-        engine.prepare()
-        guard (try? engine.start()) != nil else { return }
-        if wasPlaying {
-            // 立て直しても鳴らない場合に何度も繰り返さないよう、見張りは付けずに一度だけ鳴らし直す
-            schedule(from: startFrame)
-            for player in players { player.play() }
-            clickNode.play()
-            isPlaying = true
-            startTimer()
-        }
+        isPlaying = false
+        if wasPlaying && releaseSession { Self.releaseSessionIfIdle() }
     }
 
     func pause() {
+        resumeAfterInterruption = false
         guard isPlaying else { return }
-        watchdog?.cancel()
-        startFrame = currentFrame()
-        stopNodes()
-        stopTimer()
-        isPlaying = false
-        currentTime = Double(startFrame) / sampleRate
+        savePosition()
+        stopPlayback()
     }
 
     func seek(to seconds: TimeInterval) {
         guard isLoaded else { return }
-        let wasPlaying = isPlaying
         stopNodes()
-        isPlaying = false
         let target = min(max(0, seconds), duration)
         startFrame = min(AVAudioFramePosition(target * sampleRate), length)
         currentTime = Double(startFrame) / sampleRate
-        if wasPlaying { play() } else { stopTimer() }
-        updateNowPlayingInfo()
+        if isPlaying && engine.isRunning {
+            if startFrame >= length {
+                startFrame = 0
+                currentTime = 0
+            }
+            startNodes()
+        } else {
+            updateNowPlayingInfo()
+        }
     }
 
     func skip(_ delta: TimeInterval) {
@@ -418,7 +475,7 @@ final class PlayerEngine: ObservableObject {
                                            completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 guard isLongest else { return }
                 Task { @MainActor in
-                    guard let self, self.generation == gen else { return }
+                    guard let self, self.generation == gen, self.isPlaying, self.engine.isRunning else { return }
                     self.didFinish()
                 }
             }
@@ -427,11 +484,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func didFinish() {
-        stopNodes()
-        stopTimer()
-        isPlaying = false
         startFrame = length
         currentTime = duration
+        stopPlayback()
     }
 
     private func stopNodes() {
@@ -442,8 +497,11 @@ final class PlayerEngine: ObservableObject {
 
     private func currentFrame() -> AVAudioFramePosition {
         let player = timeNode
-        guard let nodeTime = player.lastRenderTime,
-              let playerTime = player.playerTime(forNodeTime: nodeTime) else { return startFrame }
+        guard engine.isRunning, let nodeTime = player.lastRenderTime,
+              let playerTime = player.playerTime(forNodeTime: nodeTime) else {
+            // 割り込みで時刻が取得できなくなったら、直前の表示位置を使う。
+            return min(length, max(startFrame, AVAudioFramePosition((currentTime * sampleRate).rounded())))
+        }
         return min(startFrame + max(0, playerTime.sampleTime), length)
     }
 

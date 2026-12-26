@@ -36,9 +36,17 @@ final class RealDFT: @unchecked Sendable {
     /// x（長さ length）→ 周波数 0〜length/2 の実部・虚部（numpy の rfft と同じ）
     func forward(_ x: [Float], re: inout [Float], im: inout [Float]) {
         let half = length / 2
-        for j in 0..<half {
-            evenIn[j] = x[2 * j]
-            oddIn[j] = x[2 * j + 1]
+        // 実数 DFT 用の偶数・奇数サンプルを既存の作業領域に直接振り分ける。
+        precondition(x.count >= length)
+        evenIn.withUnsafeMutableBufferPointer { even in
+            oddIn.withUnsafeMutableBufferPointer { odd in
+                var split = DSPSplitComplex(realp: even.baseAddress!, imagp: odd.baseAddress!)
+                x.withUnsafeBufferPointer { samples in
+                    samples.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
+                        vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
+                    }
+                }
+            }
         }
         vDSP_DFT_Execute(forwardSetup, evenIn, oddIn, &evenOut, &oddOut)
         re[0] = evenOut[0] * forwardScale
@@ -54,11 +62,13 @@ final class RealDFT: @unchecked Sendable {
     /// 周波数 0〜length/2 → 時間信号（numpy の irfft と同じ）
     func inverse(re: [Float], im: [Float], into x: inout [Float]) {
         let half = length / 2
-        evenIn[0] = re[0]
-        oddIn[0] = re[half]
-        for k in 1..<half {
-            evenIn[k] = re[k]
-            oddIn[k] = im[k]
+        precondition(re.count > half && im.count >= half)
+        evenIn.withUnsafeMutableBufferPointer { dst in
+            re.withUnsafeBufferPointer { dst.baseAddress!.update(from: $0.baseAddress!, count: half) }
+        }
+        oddIn.withUnsafeMutableBufferPointer { dst in
+            im.withUnsafeBufferPointer { dst.baseAddress!.update(from: $0.baseAddress!, count: half) }
+            dst[0] = re[half] // 虚部の先頭だけはナイキスト周波数の実部を格納する。
         }
         vDSP_DFT_Execute(inverseSetup, evenIn, oddIn, &evenOut, &oddOut)
         for j in 0..<half {

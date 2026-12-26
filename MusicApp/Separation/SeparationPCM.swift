@@ -96,15 +96,17 @@ struct KaraokeOverlap {
     }
 
     mutating func advance() {
-        let overlap = weights.count - step
-        // 両モードとも重ね幅は区間の半分以下。
-        for i in 0..<overlap {
-            weights[i] = weights[step + i]
-            for c in 0..<2 { sum[c][i] = sum[c][step + i] }
-        }
-        for i in overlap..<weights.count {
-            weights[i] = 0
-            for c in 0..<2 { sum[c][i] = 0 }
+        // 配列ごとに一度だけ書き込み用の領域を取得する。前半に末尾を移し、残りをゼロにする。
+        Self.advance(&weights, by: step)
+        for c in 0..<2 { Self.advance(&sum[c], by: step) }
+    }
+
+    private static func advance(_ samples: inout [Float], by step: Int) {
+        samples.withUnsafeMutableBufferPointer { buffer in
+            let overlap = buffer.count - step
+            guard let base = buffer.baseAddress else { return }
+            base.update(from: base + step, count: overlap)
+            (base + overlap).update(repeating: 0, count: step)
         }
     }
 }

@@ -8,7 +8,6 @@ struct MusicAppApp: App {
     init() {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
-        try? session.setActive(true)
         FileStore.resetWorkingFiles()
         SeparationController.configure()
     }

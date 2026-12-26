@@ -7,22 +7,37 @@ enum SeparationWindowChecks {
         let body = DemucsStream.body
         let window = Int(DemucsStream.segmentSeconds * Double(DemucsStream.rate))
         precondition(step == 257_985)
-        for n in [2, step, window, body - 1, body, body + 1, 4 * body + 20_000] {
-            for shift in [0, 1, 11_025, 22_050] {
-                for lo in stride(from: 0, to: n, by: body) {
-                    let hi = min(n, lo + body)
-                    let input = DemucsStream.inputRange(for: lo..<hi, total: n)
-                    // 保持区間に寄与する内部の窓は、曲全体で推論した場合と同じ位置・長さになる。
-                    func windows(_ r: Range<Int>) -> [Range<Int>] {
+        let cut = body + window - step
+        let sizes = [2, step, window, body, cut - 1, cut, cut + 1,
+                     cut + step - 1, cut + step, cut + step + 1, 4 * body + 20_000]
+        for n in sizes {
+            for shift in [0, 1, 11_025, 22_049, 22_050] {
+                var position = 0
+                var calls = 0
+                while position < n {
+                    let (input, output) = DemucsStream.ranges(from: position, total: n)
+                    precondition(output.lowerBound == position && !output.isEmpty && output.upperBound <= n)
+                    precondition(input.lowerBound % step == 0 && input.count <= body + window + step)
+                    // 推論位置、実際の音声範囲、短い末尾の切り出し長を全曲処理と比較。
+                    func windows(_ r: Range<Int>) -> [[Int]] {
                         stride(from: r.lowerBound - shift, to: r.upperBound, by: step).compactMap { pos in
                             let end = min(pos + window, r.upperBound)
-                            guard end > lo, pos < hi else { return nil }
+                            guard end > output.lowerBound, pos < output.upperBound else { return nil }
                             let from = pos - (window - (end - pos)) / 2
-                            return max(from, r.lowerBound)..<min(from + window, r.upperBound)
+                            return [pos, end, max(from, r.lowerBound), min(from + window, r.upperBound)]
                         }
                     }
                     precondition(windows(0..<n) == windows(input))
+                    calls += (input.count + shift + step - 1) / step
+                    position = output.upperBound
                 }
+                var oldCalls = 0
+                for lo in stride(from: 0, to: n, by: body) {
+                    let size = min(n, lo + body + 2 * step) - max(0, lo - 2 * step)
+                    oldCalls += (size + shift + step - 1) / step
+                }
+                precondition(calls <= oldCalls)
+                if n > 4 * body { precondition(calls < oldCalls) }
             }
         }
         for width in [2, 4] { try checkOverlap(width) }

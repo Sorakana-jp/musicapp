@@ -8,13 +8,19 @@ enum DemucsStream {
     static let rate = 44_100
     static let segmentSeconds = 7.8
     static let overlap: Float = 0.25
-    static let step = Int((1 - overlap) * Float(Int(segmentSeconds * Double(rate))))
-    // 1窓と最大シフト（0.5秒）を超える余白。端の不完全な窓は実際の曲端以外で使わない。
-    static let context = 2 * step
+    static let window = Int(segmentSeconds * Double(rate))
+    static let step = Int((1 - overlap) * Float(window))
     static let body = 10 * step
 
-    static func inputRange(for kept: Range<Int>, total: Int) -> Range<Int> {
-        max(0, kept.lowerBound - context)..<min(total, kept.upperBound + context)
+    /// 内部の窓は k * step - d から始まる（0 ≦ d ≦ 0.5 秒）。
+    /// 境界を k * step + (window - step) にすると、直前の窓は必ずそこで終了済み。
+    /// 左は1窓戻して開始位置を step の倍数に揃え、右は境界に掛かる窓の末尾まで読む。
+    static func ranges(from start: Int, total: Int) -> (input: Range<Int>, output: Range<Int>) {
+        let cut = start + body + (start == 0 ? window - step : 0)
+        let end = min(total, cut + step)
+        // 実際の曲末まで読んだ場合は、末尾の短い窓も含めてそのまま確定できる。
+        let outputEnd = end == total ? total : cut
+        return (max(0, start - window)..<end, start..<outputEnd)
     }
 
     static func run(_ source: URL, using separator: Separator, destinations: [String: URL],
@@ -32,15 +38,17 @@ enum DemucsStream {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: temp) }
         let total = pcm.count
-        for start in stride(from: 0, to: total, by: body) {
+        var position = 0
+        while position < total {
             try Task.checkCancellation()
-            let end = min(start + body, total)
-            let input = inputRange(for: start..<end, total: total)
-            let keep = (start - input.lowerBound)..<(end - input.lowerBound)
+            let (input, output) = ranges(from: position, total: total)
+            let offset = output.lowerBound - input.lowerBound
+            let keep = offset..<(offset + output.count)
             try await process(pcm, input: input, keep: keep, using: separator, files: files, temp: temp) { f in
-                progress((Double(start) + Double(end - start) * f) / Double(total))
+                progress((Double(output.lowerBound) + Double(output.count) * f) / Double(total))
             }
             Memory.clearCache()
+            position = output.upperBound
         }
         guard files.values.allSatisfy({ $0.framePosition == AVAudioFramePosition(total) }) else {
             throw RenderError.failed

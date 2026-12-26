@@ -156,16 +156,14 @@ final class KaraokeRoformer: @unchecked Sendable {
         var frame = [Float](repeating: 0, count: n)
         var re = [Float](repeating: 0, count: bins), im = re
         for s in 0..<2 {
-            let padded = Self.reflectPad(audio[s], pad: half)
-            padded.withUnsafeBufferPointer { p in
-                for t in 0..<frames {
-                    vDSP_vmul(p.baseAddress! + t * hop, 1, window, 1, &frame, 1, vDSP_Length(n))
-                    dft.forward(frame, re: &re, im: &im)
-                    let base = t * rows * 2
-                    for f in 0..<bins {
-                        spec[base + (f * 2 + s) * 2] = re[f]
-                        spec[base + (f * 2 + s) * 2 + 1] = im[f]
-                    }
+            let samples = audio[s]
+            for t in 0..<frames {
+                Self.windowFrame(samples, start: t * hop - half, window: window, into: &frame)
+                dft.forward(frame, re: &re, im: &im)
+                let base = t * rows * 2
+                for f in 0..<bins {
+                    spec[base + (f * 2 + s) * 2] = re[f]
+                    spec[base + (f * 2 + s) * 2 + 1] = im[f]
                 }
             }
         }
@@ -176,10 +174,11 @@ final class KaraokeRoformer: @unchecked Sendable {
         let mask = maskArray.asType(.float32).asArray(Float.self)
 
         // 複素マスクを掛けて逆 STFT（直流成分は 0）
+        // 窓の重みは左右共通。推論後に確保し、次の区間には持ち越さない。
+        var wsum = [Float](repeating: 0, count: length + n)
         var outputs = [[Float]]()
         for s in 0..<2 {
             var acc = [Float](repeating: 0, count: length + n)
-            var wsum = [Float](repeating: 0, count: length + n)
             for t in 0..<frames {
                 let base = t * rows * 2
                 for f in 0..<bins {
@@ -194,8 +193,11 @@ final class KaraokeRoformer: @unchecked Sendable {
                 acc.withUnsafeMutableBufferPointer { a in
                     vDSP_vma(frame, 1, window, 1, a.baseAddress! + offset, 1, a.baseAddress! + offset, 1, vDSP_Length(n))
                 }
-                wsum.withUnsafeMutableBufferPointer { w in
-                    vDSP_vma(window, 1, window, 1, w.baseAddress! + offset, 1, w.baseAddress! + offset, 1, vDSP_Length(n))
+                if s == 0 {
+                    wsum.withUnsafeMutableBufferPointer { w in
+                        let dst = w.baseAddress! + offset
+                        vDSP_vma(window, 1, window, 1, dst, 1, dst, 1, vDSP_Length(n))
+                    }
                 }
             }
             var result = [Float](repeating: 0, count: length)
@@ -205,17 +207,21 @@ final class KaraokeRoformer: @unchecked Sendable {
         return outputs
     }
 
-    /// numpy / torch の reflect と同じ（端の値は繰り返さない）
-    private static func reflectPad(_ x: [Float], pad: Int) -> [Float] {
-        let count = x.count
-        var out = [Float](repeating: 0, count: count + 2 * pad + nFFT)
-        let period = max(1, 2 * (count - 1))
-        for i in 0..<(count + 2 * pad) {
-            var j = ((i - pad) % period + period) % period
-            if j >= count { j = period - j }
-            out[i] = x[j]
+    /// 8秒に揃えた入力を直接参照し、両端をまたぐフレームだけ端の値を重ねず反射する。
+    static func windowFrame(_ samples: [Float], start: Int, window: [Float], into frame: inout [Float]) {
+        let n = window.count
+        precondition(frame.count == n && samples.count >= n)
+        if start >= 0 && start <= samples.count - n {
+            samples.withUnsafeBufferPointer { p in
+                vDSP_vmul(p.baseAddress! + start, 1, window, 1, &frame, 1, vDSP_Length(n))
+            }
+        } else {
+            for i in 0..<n {
+                let j = abs(start + i)
+                let source = j < samples.count ? j : 2 * (samples.count - 1) - j
+                frame[i] = samples[source] * window[i]
+            }
         }
-        return out
     }
 
     // MARK: - ネットワーク
@@ -230,45 +236,53 @@ final class KaraokeRoformer: @unchecked Sendable {
         return x / maximum(norm, MLXArray(Float(1e-12))) * MLXArray(Float(sqrt(Double(x.dim(-1))))) * gamma
     }
 
-    /// 回転位置埋め込み（隣り合う2要素を1組にして回す方式）。cos/sin は [長さ, 64]
-    private func rotaryTables(_ count: Int) -> (MLXArray, MLXArray) {
-        var c = [Float](repeating: 0, count: count * Self.dimHead), s = c
+    /// 隣り合う2要素を回転する。(-y, x) の負号は小さい sin 表に移しておく。
+    static func rotaryTables(_ count: Int, freqs: [Float]) -> (MLXArray, MLXArray) {
+        var c = [Float](repeating: 0, count: count * dimHead), s = c
         for t in 0..<count {
-            for j in 0..<(Self.dimHead / 2) {
+            for j in 0..<(dimHead / 2) {
                 let angle = Float(t) * freqs[j]
-                c[t * Self.dimHead + 2 * j] = cosf(angle)
-                c[t * Self.dimHead + 2 * j + 1] = cosf(angle)
-                s[t * Self.dimHead + 2 * j] = sinf(angle)
-                s[t * Self.dimHead + 2 * j + 1] = sinf(angle)
+                let index = t * dimHead + 2 * j
+                let cosine = cosf(angle), sine = sinf(angle)
+                c[index] = cosine
+                c[index + 1] = cosine
+                s[index] = -sine
+                s[index + 1] = sine
             }
         }
-        return (MLXArray(c, [count, Self.dimHead]), MLXArray(s, [count, Self.dimHead]))
+        return (MLXArray(c, [count, dimHead]), MLXArray(s, [count, dimHead]))
     }
 
-    private func rope(_ x: MLXArray, _ c: MLXArray, _ s: MLXArray) -> MLXArray {
+    static func rope(_ x: MLXArray, _ c: MLXArray, _ signedSin: MLXArray) -> MLXArray {
         let shape = x.shape
-        let pairs = x.reshaped(Array(shape.dropLast()) + [Self.dimHead / 2, 2])
+        let pairs = x.reshaped(Array(shape.dropLast()) + [dimHead / 2, 2])
         let parts = split(pairs, parts: 2, axis: -1)
-        let rotated = concatenated([-parts[1], parts[0]], axis: -1).reshaped(shape)
-        return x * c + rotated * s
+        let swapped = concatenated([parts[1], parts[0]], axis: -1).reshaped(shape)
+        return x * c + swapped * signedSin
     }
 
-    /// Transformer 1段（注意 → FFN）。x は [まとまり, 長さ, 256]
-    private func block(_ x: MLXArray, _ q: String, _ c: MLXArray, _ s: MLXArray) -> MLXArray {
-        let b = x.dim(0), n = x.dim(1)
-        let h = rms(x, w(q + "_ng"))
-        let qkv = matmul(h, w(q + "_qkv")).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
-        let queries = rope(qkv[0], c, s) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
-        let keys = rope(qkv[1], c, s), values = qkv[2]
-        // 時間×時間の表を一度に作らず、キーを区切って softmax を逐次更新する（結果は通常の計算と同じ）
-        var running = full([b, Self.heads, n, 1], values: MLXArray(-Float.infinity))
-        var denominator = zeros([b, Self.heads, n, 1])
-        var numerator = zeros([b, Self.heads, n, Self.dimHead])
-        var start = 0
+    /// 128キーずつ同じ順序で集計する。最初のブロックには補正する過去の集計値がない。
+    static func attention(_ queries: MLXArray, keys: MLXArray, values: MLXArray) -> MLXArray {
+        let n = keys.dim(2)
+        var start = min(attentionBlock, n)
+        var running: MLXArray
+        var denominator: MLXArray
+        var numerator: MLXArray
+        do {
+            let k = keys[0..., 0..., 0..<start]
+            let v = values[0..., 0..., 0..<start]
+            let scores = matmul(queries, k.transposed(0, 1, 3, 2))
+            running = scores.max(axis: -1, keepDims: true)
+            let p = exp(scores - running)
+            denominator = p.sum(axis: -1, keepDims: true)
+            numerator = matmul(p, v)
+        }
         while start < n {
-            let end = min(start + Self.attentionBlock, n)
-            let k = keys[0..., 0..., start ..< end]
-            let v = values[0..., 0..., start ..< end]
+            // 次のスコア行列を作る前に前回の中間配列を解放できるようにする。
+            eval(running, denominator, numerator)
+            let end = min(start + attentionBlock, n)
+            let k = keys[0..., 0..., start..<end]
+            let v = values[0..., 0..., start..<end]
             let scores = matmul(queries, k.transposed(0, 1, 3, 2))
             let newMax = maximum(running, scores.max(axis: -1, keepDims: true))
             let p = exp(scores - newMax)
@@ -276,11 +290,19 @@ final class KaraokeRoformer: @unchecked Sendable {
             denominator = denominator * correction + p.sum(axis: -1, keepDims: true)
             numerator = numerator * correction + matmul(p, v)
             running = newMax
-            // 次のキー区間に進む前に中間のスコア行列を解放できるようにする。
-            if end < n { eval(running, denominator, numerator) }
             start = end
         }
-        var out = numerator / denominator                                          // [b, H, n, 64]
+        return numerator / denominator
+    }
+
+    /// Transformer 1段（注意 → FFN）。x は [まとまり, 長さ, 256]
+    private func block(_ x: MLXArray, _ q: String, _ c: MLXArray, _ s: MLXArray) -> MLXArray {
+        let b = x.dim(0), n = x.dim(1)
+        let h = rms(x, w(q + "_ng"))
+        let qkv = matmul(h, w(q + "_qkv")).reshaped([b, n, 3, Self.heads, Self.dimHead]).transposed(2, 0, 3, 1, 4)
+        let queries = Self.rope(qkv[0], c, s) * MLXArray(Float(1 / sqrt(Double(Self.dimHead))))
+        let keys = Self.rope(qkv[1], c, s)
+        var out = Self.attention(queries, keys: keys, values: qkv[2])
         let gates = sigmoid(matmul(h, w(q + "_gw")) + w(q + "_gb"))                // [b, n, H]
         out = out * gates.transposed(0, 2, 1).expandedDimensions(axis: -1)
         let y = matmul(out.transposed(0, 2, 1, 3).reshaped([b, n, Self.heads * Self.dimHead]), w(q + "_out")) + x
@@ -304,8 +326,8 @@ final class KaraokeRoformer: @unchecked Sendable {
         var h = stacked(features, axis: 1)                                          // [T, 62, 256]
 
         // 2. 時間方向・周波数方向の Transformer
-        let (timeCos, timeSin) = rotaryTables(frames)
-        let (freqCos, freqSin) = rotaryTables(bands.count)
+        let (timeCos, timeSin) = Self.rotaryTables(frames, freqs: freqs)
+        let (freqCos, freqSin) = Self.rotaryTables(bands.count, freqs: freqs)
         for i in 0..<Self.depth {
             try Task.checkCancellation()
             let byBand = h.transposed(1, 0, 2)                                      // [62, T, 256]
